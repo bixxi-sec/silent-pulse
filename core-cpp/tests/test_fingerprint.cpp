@@ -219,6 +219,6 @@ int main() {
     test_macos_tcp_syn_fingerprint();
     test_md5_rfc1321_vectors();
     test_tls_client_hello_ja3();
-    std::cout << "[PASS] All Phase 1.3 OS & TLS/JA3 fingerprint tests passed.\n";
+    std::cout << "[PASS] OS & TLS/JA3 fingerprint tests passed.\n";
     return 0;
 }

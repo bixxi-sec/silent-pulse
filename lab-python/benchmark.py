@@ -1,10 +1,10 @@
 """
-Silent-Pulse Phase 4: Local AI Anomaly Detection & Statistical Stealth Benchmark
+Silent-Pulse: Local AI Anomaly Detection & Statistical Stealth Benchmark
 
-Evaluates three traffic classes using only local, zero-cost open-source tools:
+Evaluates three traffic classes locally:
 1. Normal Network Traffic (drawn from the C++ `core-cpp` Network DNA profile)
 2. Naive Covert Channel (classic fixed-size ~64B, periodic ~500ms beacon)
-3. Silent-Pulse Adaptive Channel (real loopback encrypted telemetry from Rust `sp-channel`)
+3. Silent-Pulse Adaptive Channel (loopback encrypted telemetry from Rust `sp-channel`)
 
 Outputs:
 - lab-python/results/distribution_comparison.png

@@ -1,4 +1,4 @@
-//! Silent-Pulse Phase 3/4 CLI: Live Loopback Adaptive Covert Channel & Telemetry Exporter.
+//! Silent-Pulse adaptive covert channel CLI & telemetry exporter.
 //!
 //! Reads a Network DNA JSON exported by `core-cpp` (`sp_recon --export-dna`),
 //! performs an ephemeral X25519 handshake on `127.0.0.1`, and transmits

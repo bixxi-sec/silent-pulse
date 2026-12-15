@@ -1,8 +1,10 @@
 # Silent-Pulse
 
+[![CI](https://github.com/bixxi-sec/silent-pulse/actions/workflows/ci.yml/badge.svg)](https://github.com/bixxi-sec/silent-pulse/actions/workflows/ci.yml)
+
 **Adaptive Zero-Noise Passive Recon & Protocol-Mimicking Covert Channel Engine**
 
-Silent-Pulse is a **100% from-scratch, zero-cost (\$0)** network security and cryptography research platform built in **C++20**, **Rust**, and **Python**. Designed strictly for isolated laboratory evaluation (`127.0.0.1` / internal Docker networks), it measures how well modern IDS rules (Suricata) and local ML anomaly detectors (Isolation Forest) detect covert channels that actively mimic a target network's natural statistical rhythm (*Network DNA*).
+Silent-Pulse is a from-scratch network security and cryptography research platform built in **C++20**, **Rust**, and **Python**. Designed strictly for isolated laboratory evaluation (`127.0.0.1` / internal Docker networks), it measures how well IDS rules (Suricata) and local ML anomaly detectors (Isolation Forest) detect covert channels that mimic a target network's natural statistical rhythm (*Network DNA*).
 
 ---
 
@@ -10,7 +12,7 @@ Silent-Pulse is a **100% from-scratch, zero-cost (\$0)** network security and cr
 
 ```text
 +-----------------------------------+      sample_dna.json      +----------------------------------------+
-|  Phase 1: core-cpp (C++20)        | ------------------------> |  Phase 2 & 3: core-rust (Rust)         |
+|  core-cpp (C++20)                 | ------------------------> |  core-rust (Rust)                      |
 |  - Zero-copy Eth/IPv4/TCP/UDP     |                           |  - From-scratch X25519 (RFC 7748)      |
 |  - Passive TCP SYN OS Fingerprint |                           |  - HKDF-SHA256 + Forward Secrecy       |
 |  - TLS ClientHello / JA3 + MD5    |                           |  - ChaCha20-Poly1305 AEAD (RFC 8439)   |
@@ -20,7 +22,7 @@ Silent-Pulse is a **100% from-scratch, zero-cost (\$0)** network security and cr
                                                                       silent_pulse_telemetry.csv
                                                                                      v
                                                                 +----------------------------------------+
-                                                                |  Phase 4: lab-python & docker-lab      |
+                                                                |  lab-python & docker-lab               |
                                                                 |  - Local Isolation Forest ML Detector  |
                                                                 |  - KL-Divergence & KS-Test Metrics     |
                                                                 |  - Isolated Docker + Suricata IDS Lab  |

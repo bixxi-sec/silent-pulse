@@ -198,6 +198,6 @@ void test_network_dna_profiler() {
 
 int main() {
     test_network_dna_profiler();
-    std::cout << "[PASS] All Phase 1.4 Network DNA profiler tests passed.\n";
+    std::cout << "[PASS] network DNA profiler tests passed.\n";
     return 0;
 }

@@ -38,7 +38,7 @@ target_link_libraries(silent_pulse_core
         silent_pulse_warnings
 )
 
-# CLI executable for Phase 1 passive recon & profiling
+# CLI executable for passive recon & profiling
 add_executable(sp_recon
     src/main.cpp
 )

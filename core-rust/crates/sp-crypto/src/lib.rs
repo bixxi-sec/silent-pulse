@@ -1,9 +1,10 @@
-//! Silent-Pulse Cryptography Core (`sp-crypto`)
+//! Silent-Pulse cryptography core (`sp-crypto`).
 //!
-//! Built from scratch in pure Rust with zero external crypto dependencies:
-//! - Phase 2.2: Ephemeral X25519 (RFC 7748), SHA-256/HKDF-SHA256 (RFC 5869), Forward Secrecy Ratchet
-//! - Phase 2.3: ChaCha20-Poly1305 AEAD (RFC 8439) & Binary Framing
-//! - Phase 2.4: Entropy & Packet Size Shaping
+//! Pure Rust, zero external crypto dependencies:
+//! - X25519 key exchange (RFC 7748)
+//! - SHA-256 / HMAC-SHA256 / HKDF-SHA256 (RFC 5869) & symmetric key ratchet
+//! - ChaCha20-Poly1305 AEAD (RFC 8439) & authenticated binary framing
+//! - Cryptographic padding, Base64URL encoding, and Shannon entropy estimator
 
 pub mod aead;
 pub mod frame;

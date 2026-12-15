@@ -155,6 +155,6 @@ int main() {
     test_ethernet_ipv4_tcp_syn();
     test_vlan_ipv4_udp_payload();
     test_malformed_frames();
-    std::cout << "[PASS] All Phase 1.2 packet parser tests passed.\n";
+    std::cout << "[PASS] packet parser tests passed.\n";
     return 0;
 }

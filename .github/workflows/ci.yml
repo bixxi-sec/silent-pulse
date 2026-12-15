@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install C++ build tools
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++
+
+      - name: Build & test core-cpp
+        run: |
+          cmake -S core-cpp -B core-cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build core-cpp/build
+          ctest --test-dir core-cpp/build --output-on-failure
+
+      - name: Test core-rust workspace
+        run: cargo test --manifest-path core-rust/Cargo.toml --workspace
+
+      - name: End-to-end C++ -> Rust loopback integration check
+        run: |
+          ./core-cpp/build/sp_recon --export-dna core-cpp/build/ci_dna.json
+          cargo run --manifest-path core-rust/Cargo.toml --bin sp-channel -- \
+            --dna core-cpp/build/ci_dna.json \
+            --count 25 --no-sleep --quiet

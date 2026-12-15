@@ -1,7 +1,4 @@
 //! Entropy analysis, cryptographic size shaping (padding), and traffic-safe encoding.
-//!
-//! Designed to work with Phase 1's Network DNA profile so encrypted Silent-Pulse
-//! frames match target packet-size distributions and protocol entropy expectations.
 
 use crate::frame::{self, FrameError, FLAG_SHAPED, FRAME_OVERHEAD};
 use crate::ratchet::SessionRatchet;

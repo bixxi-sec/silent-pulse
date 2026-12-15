@@ -52,9 +52,9 @@ struct NetworkDnaSnapshot {
     std::vector<HostProfile> hosts{};
 };
 
-/// Passive statistical profiler that learns a network's "DNA"
-/// (packet size distribution, inter-arrival timing rhythm, host OS & TLS fingerprints)
-/// and exports it as JSON for the Rust adaptive covert-channel engine (Phase 2/3).
+/// Passive statistical profiler that extracts network traffic characteristics
+/// (packet size distribution, inter-arrival timing, host OS & TLS fingerprints)
+/// and exports them as JSON.
 class NetworkDnaProfiler {
 public:
     /// Observes a parsed packet arriving at `timestamp_us` (monotonic microseconds).

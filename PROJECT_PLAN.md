@@ -26,14 +26,11 @@ Sistemin temel fikri tek bir akıllı döngüye dayanır:
 
 ```text
 silent-pulse/
-├── .agents/
-│   └── rules/
-│       └── project-rules.md       # Antigravity IDE otomatik proje kuralları
-├── PROJECT_PLAN.md                # Bu mimari ve yol haritası belgesi
-├── core-cpp/                      # Faz 1 & 3: C++ ham paket yakalayıcı, parser ve enjektör
-├── core-rust/                     # Faz 2 & 3: Rust kriptografi ve adaptif gizli kanal çekirdeği
-├── lab-python/                    # Faz 4: Yerel ML anomali modeli, istatistik ve grafikler
-└── docker-lab/                    # İzole test ortamı (Suricata/Zeek + kurban/hedef konteynerler)
+├── PROJECT_PLAN.md                # Mimari ve yol haritası belgesi
+├── core-cpp/                      # C++20 ham paket yakalayıcı, parser ve Ağ DNA'sı motoru
+├── core-rust/                     # Rust kriptografi ve adaptif gizli kanal çekirdeği
+├── lab-python/                    # Yerel ML anomali modeli, istatistik ve grafikler
+└── docker-lab/                    # İzole test ortamı (Suricata/Zeek + hedef konteynerler)
 ```
 
 ---

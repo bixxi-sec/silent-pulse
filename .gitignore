@@ -17,3 +17,4 @@ docker-lab/logs/
 .DS_Store
 Thumbs.db
 .vscode/
+.agents/
