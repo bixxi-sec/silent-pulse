@@ -12,3 +12,10 @@ dependencies = [
 [[package]]
 name = "sp-crypto"
 version = "0.1.0"
+
+[[package]]
+name = "sp-ffi"
+version = "0.1.0"
+dependencies = [
+ "sp-channel",
+]

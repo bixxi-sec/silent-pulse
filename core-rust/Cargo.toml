@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/sp-crypto",
     "crates/sp-channel",
+    "crates/sp-ffi",
 ]
 
 [workspace.package]

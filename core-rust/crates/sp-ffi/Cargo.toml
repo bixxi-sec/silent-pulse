@@ -1,0 +1,9 @@
+[package]
+name = "sp-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Safe Rust FFI bindings to the C++20 silent_pulse_core static library"
+
+[dependencies]
+sp-channel = { path = "../sp-channel" }

@@ -19,9 +19,10 @@ else()
     target_compile_options(silent_pulse_warnings INTERFACE -Wall -Wextra -Wpedantic -Wconversion)
 endif()
 
-# Core library (protocol parsers, fingerprinter, network DNA profiler)
+# Core library (protocol parsers, fingerprinter, network DNA profiler, C-ABI FFI)
 add_library(silent_pulse_core STATIC
     src/version.cpp
+    src/ffi.cpp
     src/net/packet.cpp
     src/net/pcap_reader.cpp
     src/net/live_capture.cpp
