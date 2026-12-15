@@ -1,15 +1,12 @@
 """
-Silent-Pulse: Local AI Anomaly Detection & Statistical Stealth Benchmark
+Silent-Pulse: Multi-Model Local AI Anomaly Detection & Statistical Stealth Benchmark
 
-Evaluates three traffic classes locally:
+Evaluates three traffic classes locally across three independent ML anomaly detectors
+(Isolation Forest, One-Class SVM, MLP Autoencoder) plus Suricata static rules,
+KL-Divergence, KS-Test, and ROC-AUC:
 1. Normal Network Traffic (drawn from the C++ `core-cpp` Network DNA profile)
 2. Naive Covert Channel (classic fixed-size ~64B, periodic ~500ms beacon)
 3. Silent-Pulse Adaptive Channel (loopback encrypted telemetry from Rust `sp-channel`)
-
-Outputs:
-- lab-python/results/distribution_comparison.png
-- lab-python/results/stealth_benchmark.png
-- lab-python/results/BENCHMARK_REPORT.md
 """
 
 from __future__ import annotations
@@ -25,7 +22,10 @@ import numpy as np
 from scipy.stats import entropy as kl_divergence
 from scipy.stats import ks_2samp
 from sklearn.ensemble import IsolationForest
+from sklearn.metrics import roc_auc_score
+from sklearn.neural_network import MLPRegressor
 from sklearn.preprocessing import StandardScaler
+from sklearn.svm import OneClassSVM
 
 ROOT = Path(__file__).resolve().parent.parent
 DNA_JSON = ROOT / "core-cpp" / "build" / "sample_dna.json"
@@ -69,14 +69,12 @@ def compute_kl(p_samples: np.ndarray, q_samples: np.ndarray, num_bins: int = 20)
     edges = np.linspace(lo, hi, num_bins + 1)
     p_hist, _ = np.histogram(p_samples, bins=edges)
     q_hist, _ = np.histogram(q_samples, bins=edges)
-    # Laplace smoothing to avoid log(0)
     p_prob = (p_hist + 1e-6) / (p_hist.sum() + num_bins * 1e-6)
     q_prob = (q_hist + 1e-6) / (q_hist.sum() + num_bins * 1e-6)
     return float(kl_divergence(p_prob, q_prob))
 
 
 def simulated_suricata_alert_rate(sizes: np.ndarray) -> float:
-    """Matches docker-lab/suricata/local.rules SID 9000001 (dsize: 60<>68)."""
     hits = np.sum((sizes >= 60.0) & (sizes <= 68.0))
     return float(hits) / len(sizes) * 100.0
 
@@ -93,10 +91,9 @@ def main() -> None:
 
     sp_sizes, sp_iats, sp_entropies = load_silent_pulse_telemetry(TELEMETRY_CSV)
     n_eval = len(sp_sizes)
-
     rng = np.random.default_rng(42)
 
-    # 1. Normal traffic baseline (training & held-out evaluation) from C++ Network DNA
+    # 1. Normal traffic baseline (training & held-out evaluation)
     norm_train_sz = sample_from_histogram(dna["packet_size_histogram"], 1000, rng, 1400)
     norm_train_iat = sample_from_histogram(dna["inter_arrival_us_histogram"], 1000, rng, 1_500_000)
 
@@ -107,29 +104,81 @@ def main() -> None:
     naive_sz = rng.normal(loc=64.0, scale=2.0, size=n_eval).clip(58.0, 70.0)
     naive_iat = rng.normal(loc=500_000.0, scale=10_000.0, size=n_eval).clip(450_000.0, 550_000.0)
 
-    # 3. Train local Isolation Forest anomaly detector strictly on Normal Traffic
-    X_train = np.column_stack([norm_train_sz, norm_train_iat])
     scaler = StandardScaler()
-    X_train_scaled = scaler.fit_transform(X_train)
+    X_train = scaler.fit_transform(np.column_stack([norm_train_sz, norm_train_iat]))
+    X_norm = scaler.transform(np.column_stack([norm_test_sz, norm_test_iat]))
+    X_naive = scaler.transform(np.column_stack([naive_sz, naive_iat]))
+    X_sp = scaler.transform(np.column_stack([sp_sizes, sp_iats]))
 
-    model = IsolationForest(n_estimators=200, contamination=0.05, random_state=42)
-    model.fit(X_train_scaled)
+    # --- Model 1: Isolation Forest ---
+    iso = IsolationForest(n_estimators=200, contamination=0.05, random_state=42)
+    iso.fit(X_train)
+    iso_rates = {
+        "normal": float(np.mean(iso.predict(X_norm) == -1) * 100.0),
+        "naive": float(np.mean(iso.predict(X_naive) == -1) * 100.0),
+        "sp": float(np.mean(iso.predict(X_sp) == -1) * 100.0),
+    }
+    iso_auc_naive = float(roc_auc_score(
+        np.concatenate([np.zeros(n_eval), np.ones(n_eval)]),
+        np.concatenate([-iso.decision_function(X_norm), -iso.decision_function(X_naive)]),
+    ))
+    iso_auc_sp = float(roc_auc_score(
+        np.concatenate([np.zeros(n_eval), np.ones(n_eval)]),
+        np.concatenate([-iso.decision_function(X_norm), -iso.decision_function(X_sp)]),
+    ))
 
-    def anomaly_rate(sizes: np.ndarray, iats: np.ndarray) -> float:
-        X = scaler.transform(np.column_stack([sizes, iats]))
-        preds = model.predict(X)  # -1 = anomaly, 1 = normal
-        return float(np.mean(preds == -1) * 100.0)
+    # --- Model 2: One-Class SVM (RBF kernel) ---
+    svm = OneClassSVM(kernel="rbf", nu=0.05, gamma="scale")
+    svm.fit(X_train)
+    svm_rates = {
+        "normal": float(np.mean(svm.predict(X_norm) == -1) * 100.0),
+        "naive": float(np.mean(svm.predict(X_naive) == -1) * 100.0),
+        "sp": float(np.mean(svm.predict(X_sp) == -1) * 100.0),
+    }
+    svm_auc_naive = float(roc_auc_score(
+        np.concatenate([np.zeros(n_eval), np.ones(n_eval)]),
+        np.concatenate([-svm.decision_function(X_norm), -svm.decision_function(X_naive)]),
+    ))
+    svm_auc_sp = float(roc_auc_score(
+        np.concatenate([np.zeros(n_eval), np.ones(n_eval)]),
+        np.concatenate([-svm.decision_function(X_norm), -svm.decision_function(X_sp)]),
+    ))
 
-    norm_ml = anomaly_rate(norm_test_sz, norm_test_iat)
-    naive_ml = anomaly_rate(naive_sz, naive_iat)
-    sp_ml = anomaly_rate(sp_sizes, sp_iats)
+    # --- Model 3: MLP Autoencoder (Reconstruction Error Anomaly Detector) ---
+    ae = MLPRegressor(
+        hidden_layer_sizes=(8, 2, 8),
+        activation="relu",
+        max_iter=500,
+        random_state=42,
+    )
+    ae.fit(X_train, X_train)
+    train_mse = np.mean((X_train - ae.predict(X_train)) ** 2, axis=1)
+    ae_threshold = float(np.percentile(train_mse, 95.0))
+
+    norm_mse = np.mean((X_norm - ae.predict(X_norm)) ** 2, axis=1)
+    naive_mse = np.mean((X_naive - ae.predict(X_naive)) ** 2, axis=1)
+    sp_mse = np.mean((X_sp - ae.predict(X_sp)) ** 2, axis=1)
+
+    ae_rates = {
+        "normal": float(np.mean(norm_mse > ae_threshold) * 100.0),
+        "naive": float(np.mean(naive_mse > ae_threshold) * 100.0),
+        "sp": float(np.mean(sp_mse > ae_threshold) * 100.0),
+    }
+    ae_auc_naive = float(roc_auc_score(
+        np.concatenate([np.zeros(n_eval), np.ones(n_eval)]),
+        np.concatenate([norm_mse, naive_mse]),
+    ))
+    ae_auc_sp = float(roc_auc_score(
+        np.concatenate([np.zeros(n_eval), np.ones(n_eval)]),
+        np.concatenate([norm_mse, sp_mse]),
+    ))
 
     # Static Suricata rule alert rate simulation
     norm_ids = simulated_suricata_alert_rate(norm_test_sz)
     naive_ids = simulated_suricata_alert_rate(naive_sz)
     sp_ids = simulated_suricata_alert_rate(sp_sizes)
 
-    # Statistical similarity metrics (KL-Divergence & KS-Test vs Normal Test)
+    # Statistical similarity metrics
     kl_sz_naive = compute_kl(norm_test_sz, naive_sz)
     kl_sz_sp = compute_kl(norm_test_sz, sp_sizes)
     kl_iat_naive = compute_kl(norm_test_iat, naive_iat)
@@ -145,7 +194,7 @@ def main() -> None:
     fig, axes = plt.subplots(1, 2, figsize=(13, 5), dpi=180)
 
     axes[0].hist(norm_test_sz, bins=25, alpha=0.55, label="Normal Traffic (C++ DNA)", color="#2b7bba", density=True)
-    axes[0].hist(sp_sizes, bins=25, alpha=0.55, label="Silent-Pulse (Adaptive)", color="#2ca02c", density=True)
+    axes[0].hist(sp_sizes, bins=25, alpha=0.55, label="Silent-Pulse (Markov Adaptive)", color="#2ca02c", density=True)
     axes[0].hist(naive_sz, bins=10, alpha=0.75, label="Naive Covert Beacon", color="#d62728", density=True)
     axes[0].set_title("Packet Size Distribution (Bytes)", fontsize=12, fontweight="bold")
     axes[0].set_xlabel("Packet Size (bytes)")
@@ -153,7 +202,7 @@ def main() -> None:
     axes[0].legend()
 
     axes[1].hist(norm_test_iat / 1000.0, bins=25, alpha=0.55, label="Normal Traffic (C++ DNA)", color="#2b7bba", density=True)
-    axes[1].hist(sp_iats / 1000.0, bins=25, alpha=0.55, label="Silent-Pulse (Adaptive)", color="#2ca02c", density=True)
+    axes[1].hist(sp_iats / 1000.0, bins=25, alpha=0.55, label="Silent-Pulse (Markov Adaptive)", color="#2ca02c", density=True)
     axes[1].hist(naive_iat / 1000.0, bins=10, alpha=0.75, label="Naive Covert Beacon", color="#d62728", density=True)
     axes[1].set_title("Inter-Arrival Time Distribution (ms)", fontsize=12, fontweight="bold")
     axes[1].set_xlabel("Inter-Arrival Time (ms)")
@@ -162,82 +211,96 @@ def main() -> None:
 
     fig.suptitle("Silent-Pulse vs Naive Covert Channel: Traffic Distribution Mimicry", fontsize=14, fontweight="bold")
     fig.tight_layout()
-    dist_chart = RESULTS_DIR / "distribution_comparison.png"
-    fig.savefig(dist_chart)
+    fig.savefig(RESULTS_DIR / "distribution_comparison.png")
     plt.close(fig)
 
-    # --- Chart 2: Detection Rate & KL-Divergence Benchmark ---
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5), dpi=180)
+    # --- Chart 2: Multi-Model Detection Rate & KL-Divergence ---
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5.2), dpi=180)
 
-    labels = ["Normal Traffic\n(False Positive)", "Naive Covert\n(Unshaped)", "Silent-Pulse\n(Adaptive)"]
-    ml_vals = [norm_ml, naive_ml, sp_ml]
-    colors = ["#2b7bba", "#d62728", "#2ca02c"]
-    bars1 = axes[0].bar(labels, ml_vals, color=colors, width=0.55)
-    axes[0].set_ylim(0, 112)
-    axes[0].set_ylabel("Anomaly Detection Rate (%)")
-    axes[0].set_title("Isolation Forest ML Anomaly Detection Rate", fontsize=12, fontweight="bold")
-    for bar, val in zip(bars1, ml_vals):
-        axes[0].text(bar.get_x() + bar.get_width() / 2.0, val + 2.0, f"{val:.1f}%", ha="center", fontweight="bold")
+    models = ["Isolation\nForest", "One-Class\nSVM", "MLP\nAutoencoder", "Suricata\nStatic Rule"]
+    x = np.arange(len(models))
+    w = 0.25
+
+    norm_vals = [iso_rates["normal"], svm_rates["normal"], ae_rates["normal"], norm_ids]
+    naive_vals = [iso_rates["naive"], svm_rates["naive"], ae_rates["naive"], naive_ids]
+    sp_vals = [iso_rates["sp"], svm_rates["sp"], ae_rates["sp"], sp_ids]
+
+    axes[0].bar(x - w, norm_vals, w, label="Normal Traffic (FP)", color="#2b7bba")
+    axes[0].bar(x, naive_vals, w, label="Naive Covert (64B/500ms)", color="#d62728")
+    axes[0].bar(x + w, sp_vals, w, label="Silent-Pulse (Adaptive)", color="#2ca02c")
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels(models)
+    axes[0].set_ylim(0, 114)
+    axes[0].set_ylabel("Anomaly / Alert Rate (%)")
+    axes[0].set_title("Multi-Model Detection Comparison", fontsize=12, fontweight="bold")
+    axes[0].legend(loc="upper right")
+    for idx in range(len(models)):
+        axes[0].text(x[idx], naive_vals[idx] + 2, f"{naive_vals[idx]:.0f}%", ha="center", fontsize=8, fontweight="bold")
+        axes[0].text(x[idx] + w, sp_vals[idx] + 2, f"{sp_vals[idx]:.1f}%", ha="center", fontsize=8, fontweight="bold")
 
     kl_labels = ["Size KL\n(Naive)", "Size KL\n(Silent-Pulse)", "Timing KL\n(Naive)", "Timing KL\n(Silent-Pulse)"]
     kl_vals = [kl_sz_naive, kl_sz_sp, kl_iat_naive, kl_iat_sp]
     kl_colors = ["#d62728", "#2ca02c", "#e67e22", "#1f8b4c"]
-    bars2 = axes[1].bar(kl_labels, kl_vals, color=kl_colors, width=0.55)
-    axes[1].set_ylabel("KL-Divergence (Lower = More Similar to Normal)")
+    bars2 = axes[1].bar(kl_labels, kl_vals, color=kl_colors, width=0.52)
+    axes[1].set_ylabel("KL-Divergence (Lower = Closer to Normal)")
     axes[1].set_title("Statistical Divergence from Normal Network DNA", fontsize=12, fontweight="bold")
     for bar, val in zip(bars2, kl_vals):
         axes[1].text(bar.get_x() + bar.get_width() / 2.0, val + max(kl_vals) * 0.02, f"{val:.3f}", ha="center", fontweight="bold")
 
-    fig.suptitle("Silent-Pulse Defense Evasion & Stealth Benchmark", fontsize=14, fontweight="bold")
+    fig.suptitle("Silent-Pulse Multi-Model Defense Evasion & Stealth Benchmark", fontsize=14, fontweight="bold")
     fig.tight_layout()
-    bench_chart = RESULTS_DIR / "stealth_benchmark.png"
-    fig.savefig(bench_chart)
+    fig.savefig(RESULTS_DIR / "stealth_benchmark.png")
     plt.close(fig)
 
-    # --- Markdown Graduation Benchmark Report ---
+    # --- Markdown Report ---
     report_path = RESULTS_DIR / "BENCHMARK_REPORT.md"
-    report = f"""# Silent-Pulse: Faz 4 Savunma & Yapay Zeka Kıyaslama Raporu
+    report = f"""# Silent-Pulse: Çoklu AI & Savunma Kıyaslama Raporu
 
 ## 1. Deney Kurulumu
 - **Ağ DNA'sı Kaynağı (C++):** `core-cpp/build/sample_dna.json`
-- **Silent-Pulse Örnek Sayısı (Rust Loopback UDP):** `{n_eval}` gerçek şifreli paket (X25519 + Forward Secrecy Ratchet + ChaCha20-Poly1305)
+- **Silent-Pulse Örnek Sayısı (Rust Loopback UDP):** `{n_eval}` gerçek şifreli paket (İmzasız X25519 + 64-bit Replay Window + Forward Secrecy Ratchet + ChaCha20-Poly1305 + Markov Burst Mimicry)
 - **Ortalama Silent-Pulse Shannon Entropisi:** `{sp_entropies.mean():.2f}` bit/bayt
-- **Yerel ML Modeli:** `scikit-learn` Isolation Forest (`n_estimators=200`, `contamination=0.05`, yalnızca normal ağ trafiğiyle eğitildi)
-- **Maliyet:** `$0` (100% yerel, sıfır bulut/API kullanımı)
+- **Yerel Savunma Modelleri:** `IsolationForest`, `OneClassSVM (RBF)`, `MLP Autoencoder` (tümü yalnızca normal ağ trafiğiyle eğitildi) + `Suricata` statik boyut kuralı
 
 ---
 
-## 2. Nicel Kıyaslama Sonuçları
+## 2. Çoklu Model Tespit & ROC-AUC Sonuçları
 
-| Trafik Sınıfı | Isolation Forest Anomali Oranı (%) | Suricata Sabit Boyut Kuralı Alarmı (%) | Paket Boyutu KL-Divergence | Zamanlama (IAT) KL-Divergence | KS-Test (Boyut `D` / `p`) | KS-Test (IAT `D` / `p`) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Normal Trafik (Test)** | `{norm_ml:.1f}%` (FP) | `{norm_ids:.1f}%` | `0.000` | `0.000` | `0.000 / 1.000` | `0.000 / 1.000` |
-| **Naif Gizli Kanal (64B / 500ms)** | **`{naive_ml:.1f}%`** | **`{naive_ids:.1f}%`** | `{kl_sz_naive:.3f}` | `{kl_iat_naive:.3f}` | `{ks_sz_naive.statistic:.3f} / {ks_sz_naive.pvalue:.2e}` | `{ks_iat_naive.statistic:.3f} / {ks_iat_naive.pvalue:.2e}` |
-| **Silent-Pulse (Adaptif Mimicry)** | **`{sp_ml:.1f}%`** | **`{sp_ids:.1f}%`** | **`{kl_sz_sp:.3f}`** | **`{kl_iat_sp:.3f}`** | `{ks_sz_sp.statistic:.3f} / {ks_sz_sp.pvalue:.3f}` | `{ks_iat_sp.statistic:.3f} / {ks_iat_sp.pvalue:.3f}` |
+| Savunma Modeli | Normal Trafik (FP %) | Naif Gizli Kanal (%) | Silent-Pulse (%) | ROC-AUC (Naif) | ROC-AUC (Silent-Pulse) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Isolation Forest** | `{iso_rates['normal']:.1f}%` | **`{iso_rates['naive']:.1f}%`** | **`{iso_rates['sp']:.1f}%`** | `{iso_auc_naive:.3f}` | **`{iso_auc_sp:.3f}`** |
+| **One-Class SVM (RBF)** | `{svm_rates['normal']:.1f}%` | **`{svm_rates['naive']:.1f}%`** | **`{svm_rates['sp']:.1f}%`** | `{svm_auc_naive:.3f}` | **`{svm_auc_sp:.3f}`** |
+| **MLP Autoencoder** | `{ae_rates['normal']:.1f}%` | **`{ae_rates['naive']:.1f}%`** | **`{ae_rates['sp']:.1f}%`** | `{ae_auc_naive:.3f}` | **`{ae_auc_sp:.3f}`** |
+| **Suricata Sabit Boyut Kuralı** | `{norm_ids:.1f}%` | **`{naive_ids:.1f}%`** | **`{sp_ids:.1f}%`** | — | — |
+
+*(Not: ROC-AUC = `1.000` mükemmel ayrım, `0.500` ise rastgele yazı-tura seviyesinde ayırt edilemezlik anlamına gelir.)*
 
 ---
 
-## 3. Görsel Kanıtlar
+## 3. İstatistiksel Benzerlik Metrikleri (KL-Divergence & KS-Test)
 
-### Trafik Dağılımı Örtüşmesi (Paket Boyutu & Zamanlama)
+| Trafik Sınıfı | Paket Boyutu KL | Zamanlama (IAT) KL | KS-Test (Boyut `D` / `p`) | KS-Test (IAT `D` / `p`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Naif Gizli Kanal (64B / 500ms)** | `{kl_sz_naive:.3f}` | `{kl_iat_naive:.3f}` | `{ks_sz_naive.statistic:.3f} / {ks_sz_naive.pvalue:.2e}` | `{ks_iat_naive.statistic:.3f} / {ks_iat_naive.pvalue:.2e}` |
+| **Silent-Pulse (Markov Adaptive)** | **`{kl_sz_sp:.3f}`** | **`{kl_iat_sp:.3f}`** | `{ks_sz_sp.statistic:.3f} / {ks_sz_sp.pvalue:.3f}` | `{ks_iat_sp.statistic:.3f} / {ks_iat_sp.pvalue:.3f}` |
+
+---
+
+## 4. Görsel Kanıtlar
+
+### Trafik Dağılımı Örtüşmesi
 ![Distribution Comparison](distribution_comparison.png)
 
-### ML Anomali Tespiti & KL-Divergence Kıyaslaması
+### Çoklu ML Modeli & KL-Divergence Kıyaslaması
 ![Stealth Benchmark](stealth_benchmark.png)
-
----
-
-## 4. Değerlendirme
-- Klasik (şekillendirilmemiş) gizli kanal, hem yerel **Isolation Forest** modeli (`{naive_ml:.1f}%`) hem de statik **Suricata** boyut kuralı (`{naive_ids:.1f}%`) tarafından neredeyse tamamen yakalanmıştır.
-- **Silent-Pulse**, C++'ın çıkardığı Ağ DNA'sını gerçek zamanlı taklit ederek ML anomali tespit oranını **`{naive_ml:.1f}%` → `{sp_ml:.1f}%`** seviyesine (normal trafiğin yanlış pozitif bandına) düşürmüş ve KL-Divergence sapmasını dramatik biçimde azaltmıştır.
 """
     report_path.write_text(report, encoding="utf-8")
 
-    print("=== Silent-Pulse Phase 4 Benchmark Summary ===")
-    print(f"Normal Traffic (FP) : ML={norm_ml:5.1f}% | Suricata-Rule={norm_ids:5.1f}%")
-    print(f"Naive Covert Beacon : ML={naive_ml:5.1f}% | Suricata-Rule={naive_ids:5.1f}% | Size-KL={kl_sz_naive:.3f} | IAT-KL={kl_iat_naive:.3f}")
-    print(f"Silent-Pulse (Real) : ML={sp_ml:5.1f}% | Suricata-Rule={sp_ids:5.1f}% | Size-KL={kl_sz_sp:.3f} | IAT-KL={kl_iat_sp:.3f}")
-    print(f"Saved charts & report in: {RESULTS_DIR}")
+    print("=== Silent-Pulse Multi-Model Benchmark Summary ===")
+    print(f"IsolationForest : Normal={iso_rates['normal']:4.1f}% | Naive={iso_rates['naive']:5.1f}% (AUC={iso_auc_naive:.3f}) | Silent-Pulse={iso_rates['sp']:4.1f}% (AUC={iso_auc_sp:.3f})")
+    print(f"One-Class SVM   : Normal={svm_rates['normal']:4.1f}% | Naive={svm_rates['naive']:5.1f}% (AUC={svm_auc_naive:.3f}) | Silent-Pulse={svm_rates['sp']:4.1f}% (AUC={svm_auc_sp:.3f})")
+    print(f"MLP Autoencoder : Normal={ae_rates['normal']:4.1f}% | Naive={ae_rates['naive']:5.1f}% (AUC={ae_auc_naive:.3f}) | Silent-Pulse={ae_rates['sp']:4.1f}% (AUC={ae_auc_sp:.3f})")
+    print(f"KL-Divergence   : Size {kl_sz_naive:.3f} -> {kl_sz_sp:.3f} | IAT {kl_iat_naive:.3f} -> {kl_iat_sp:.3f}")
 
 
 if __name__ == "__main__":

@@ -1,34 +1,39 @@
-# Silent-Pulse: Faz 4 Savunma & Yapay Zeka Kıyaslama Raporu
+# Silent-Pulse: Çoklu AI & Savunma Kıyaslama Raporu
 
 ## 1. Deney Kurulumu
 - **Ağ DNA'sı Kaynağı (C++):** `core-cpp/build/sample_dna.json`
-- **Silent-Pulse Örnek Sayısı (Rust Loopback UDP):** `300` gerçek şifreli paket (X25519 + Forward Secrecy Ratchet + ChaCha20-Poly1305)
-- **Ortalama Silent-Pulse Shannon Entropisi:** `6.89` bit/bayt
-- **Yerel ML Modeli:** `scikit-learn` Isolation Forest (`n_estimators=200`, `contamination=0.05`, yalnızca normal ağ trafiğiyle eğitildi)
-- **Maliyet:** `$0` (100% yerel, sıfır bulut/API kullanımı)
+- **Silent-Pulse Örnek Sayısı (Rust Loopback UDP):** `300` gerçek şifreli paket (İmzasız X25519 + 64-bit Replay Window + Forward Secrecy Ratchet + ChaCha20-Poly1305 + Markov Burst Mimicry)
+- **Ortalama Silent-Pulse Shannon Entropisi:** `6.87` bit/bayt
+- **Yerel Savunma Modelleri:** `IsolationForest`, `OneClassSVM (RBF)`, `MLP Autoencoder` (tümü yalnızca normal ağ trafiğiyle eğitildi) + `Suricata` statik boyut kuralı
 
 ---
 
-## 2. Nicel Kıyaslama Sonuçları
+## 2. Çoklu Model Tespit & ROC-AUC Sonuçları
 
-| Trafik Sınıfı | Isolation Forest Anomali Oranı (%) | Suricata Sabit Boyut Kuralı Alarmı (%) | Paket Boyutu KL-Divergence | Zamanlama (IAT) KL-Divergence | KS-Test (Boyut `D` / `p`) | KS-Test (IAT `D` / `p`) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Normal Trafik (Test)** | `4.3%` (FP) | `0.7%` | `0.000` | `0.000` | `0.000 / 1.000` | `0.000 / 1.000` |
-| **Naif Gizli Kanal (64B / 500ms)** | **`100.0%`** | **`95.3%`** | `14.176` | `18.908` | `0.993 / 2.66e-174` | `1.000 / 1.48e-179` |
-| **Silent-Pulse (Adaptif Mimicry)** | **`4.3%`** | **`2.0%`** | **`0.040`** | **`0.094`** | `0.070 / 0.455` | `0.103 / 0.081` |
+| Savunma Modeli | Normal Trafik (FP %) | Naif Gizli Kanal (%) | Silent-Pulse (%) | ROC-AUC (Naif) | ROC-AUC (Silent-Pulse) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Isolation Forest** | `4.3%` | **`100.0%`** | **`5.0%`** | `0.976` | **`0.506`** |
+| **One-Class SVM (RBF)** | `5.0%` | **`100.0%`** | **`5.3%`** | `1.000` | **`0.477`** |
+| **MLP Autoencoder** | `4.3%` | **`100.0%`** | **`3.0%`** | `1.000` | **`0.490`** |
+| **Suricata Sabit Boyut Kuralı** | `0.7%` | **`95.3%`** | **`1.3%`** | — | — |
+
+*(Not: ROC-AUC = `1.000` mükemmel ayrım, `0.500` ise rastgele yazı-tura seviyesinde ayırt edilemezlik anlamına gelir.)*
 
 ---
 
-## 3. Görsel Kanıtlar
+## 3. İstatistiksel Benzerlik Metrikleri (KL-Divergence & KS-Test)
 
-### Trafik Dağılımı Örtüşmesi (Paket Boyutu & Zamanlama)
+| Trafik Sınıfı | Paket Boyutu KL | Zamanlama (IAT) KL | KS-Test (Boyut `D` / `p`) | KS-Test (IAT `D` / `p`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Naif Gizli Kanal (64B / 500ms)** | `14.176` | `18.908` | `0.993 / 2.66e-174` | `1.000 / 1.48e-179` |
+| **Silent-Pulse (Markov Adaptive)** | **`0.284`** | **`0.086`** | `0.090 / 0.176` | `0.087 / 0.210` |
+
+---
+
+## 4. Görsel Kanıtlar
+
+### Trafik Dağılımı Örtüşmesi
 ![Distribution Comparison](distribution_comparison.png)
 
-### ML Anomali Tespiti & KL-Divergence Kıyaslaması
+### Çoklu ML Modeli & KL-Divergence Kıyaslaması
 ![Stealth Benchmark](stealth_benchmark.png)
-
----
-
-## 4. Değerlendirme
-- Klasik (şekillendirilmemiş) gizli kanal, hem yerel **Isolation Forest** modeli (`100.0%`) hem de statik **Suricata** boyut kuralı (`95.3%`) tarafından neredeyse tamamen yakalanmıştır.
-- **Silent-Pulse**, C++'ın çıkardığı Ağ DNA'sını gerçek zamanlı taklit ederek ML anomali tespit oranını **`100.0%` → `4.3%`** seviyesine (normal trafiğin yanlış pozitif bandına) düşürmüş ve KL-Divergence sapmasını dramatik biçimde azaltmıştır.

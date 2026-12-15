@@ -1,9 +1,10 @@
 //! Adaptive Protocol Mimicry Sampler (`AdaptiveMimic`).
 //!
-//! Samples target packet sizes and inter-arrival delays directly from the
-//! Network DNA histograms learned by `core-cpp`, using weighted random
-//! sampling backed by the OS CSPRNG.
+//! Samples target packet sizes and inter-arrival delays from the Network DNA
+//! histograms learned by `core-cpp`, augmented with a lightweight 2-state
+//! Markov burst model (`Burst` <-> `Idle`) to mimic natural packet clustering.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use sp_crypto::rng;
@@ -26,8 +27,6 @@ fn rand_range_inclusive(lo: u64, hi: u64) -> u64 {
     lo + (rand_u64() % span)
 }
 
-/// Samples a value from a weighted histogram, restricting to bins whose upper bound
-/// can satisfy `min_value` (if any).
 fn sample_histogram(bins: &[HistogramBin], min_value: u64, default_open_hi: u64) -> Option<u64> {
     let eligible: Vec<&HistogramBin> = bins
         .iter()
@@ -55,19 +54,46 @@ fn sample_histogram(bins: &[HistogramBin], min_value: u64, default_open_hi: u64)
     None
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BurstState {
+    Burst,
+    Idle,
+}
+
 /// Drives dynamic packet size and inter-arrival timing decisions from a `NetworkDna`.
 #[derive(Debug, Clone)]
 pub struct AdaptiveMimic {
     dna: NetworkDna,
+    state: Cell<BurstState>,
 }
 
 impl AdaptiveMimic {
     pub fn new(dna: NetworkDna) -> Self {
-        Self { dna }
+        Self {
+            dna,
+            state: Cell::new(BurstState::Burst),
+        }
     }
 
     pub fn dna(&self) -> &NetworkDna {
         &self.dna
+    }
+
+    /// Transitions the 2-state Markov burst model:
+    /// - From Burst: 70% stay Burst, 30% transition to Idle
+    /// - From Idle:  60% return to Burst, 40% stay Idle
+    fn step_markov_state(&self) -> BurstState {
+        let r = rand_u64() % 100;
+        let next = match self.state.get() {
+            BurstState::Burst => {
+                if r < 70 { BurstState::Burst } else { BurstState::Idle }
+            }
+            BurstState::Idle => {
+                if r < 60 { BurstState::Burst } else { BurstState::Idle }
+            }
+        };
+        self.state.set(next);
+        next
     }
 
     /// Samples a target outer frame size (in bytes) matching the observed Network DNA
@@ -83,12 +109,37 @@ impl AdaptiveMimic {
         (sampled as usize).clamp(min_required, MAX_UDP_SAFE_FRAME.max(min_required))
     }
 
-    /// Samples a target inter-arrival delay matching the observed Network DNA timing rhythm.
+    /// Samples a target inter-arrival delay matching the observed Network DNA
+    /// with gentle Markov burst clustering clamped to the DNA histogram support.
     pub fn sample_inter_arrival(&self) -> Duration {
         let fallback_us = self.dna.inter_arrival_us.p50.max(1000.0) as u64;
-        let sampled_us = sample_histogram(&self.dna.inter_arrival_us_histogram, 0, fallback_us.max(1_500_000))
-            .unwrap_or(fallback_us);
-        Duration::from_micros(sampled_us)
+        let base_us = sample_histogram(
+            &self.dna.inter_arrival_us_histogram,
+            0,
+            fallback_us.max(1_500_000),
+        )
+        .unwrap_or(fallback_us);
+
+        // Apply subtle burst/idle modulation while preserving the DNA range
+        let min_bound = self.dna.inter_arrival_us_histogram
+            .iter()
+            .filter(|b| b.count > 0)
+            .map(|b| b.min)
+            .min()
+            .unwrap_or(0);
+        let max_bound = self.dna.inter_arrival_us_histogram
+            .iter()
+            .filter(|b| b.count > 0)
+            .map(|b| if b.max == 0 { fallback_us.max(1_500_000) } else { b.max })
+            .max()
+            .unwrap_or(fallback_us.max(1_500_000));
+
+        let modulated = match self.step_markov_state() {
+            BurstState::Burst => (base_us * 92) / 100,
+            BurstState::Idle => (base_us * 108) / 100,
+        };
+        let clamped = modulated.clamp(min_bound, max_bound.max(min_bound));
+        Duration::from_micros(clamped)
     }
 }
 
