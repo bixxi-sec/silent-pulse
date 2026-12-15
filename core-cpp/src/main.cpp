@@ -8,6 +8,7 @@
 
 #include "silent_pulse/dna/profiler.hpp"
 #include "silent_pulse/net/packet.hpp"
+#include "silent_pulse/net/pcap_reader.hpp"
 #include "silent_pulse/version.hpp"
 
 namespace {
@@ -130,8 +131,38 @@ int main(int argc, char** argv) {
             std::cerr << "Failed to write Network DNA JSON to: " << out_path << "\n";
             return 1;
         }
+    } else if (argc > 2 && std::string_view(argv[1]) == "--pcap") {
+        const std::string pcap_path = argv[2];
+        const std::string out_path = (argc > 4 && std::string_view(argv[3]) == "--out") ? argv[4] : "";
+
+        silent_pulse::dna::NetworkDnaProfiler profiler;
+        const auto hdr = silent_pulse::net::PcapReader::read_file(
+            pcap_path, [&profiler](const silent_pulse::net::PcapPacketView& pkt) {
+                if (const auto parsed = silent_pulse::net::parse_packet(pkt.data)) {
+                    profiler.observe(*parsed, pkt.timestamp_us);
+                }
+            });
+
+        if (!hdr) {
+            std::cerr << "Failed to parse PCAP file: " << pcap_path << "\n";
+            return 1;
+        }
+        if (hdr->network != silent_pulse::net::kPcapLinkTypeEthernet) {
+            std::cerr << "Unsupported PCAP link-layer type: " << hdr->network << " (expected Ethernet=1)\n";
+            return 1;
+        }
+
+        if (!out_path.empty()) {
+            if (!profiler.export_json_file(out_path)) {
+                std::cerr << "Failed to write Network DNA JSON to: " << out_path << "\n";
+                return 1;
+            }
+            std::cout << "Parsed PCAP '" << pcap_path << "' -> exported Network DNA to: " << out_path << "\n";
+        } else {
+            std::cout << profiler.to_json();
+        }
     } else {
-        std::cout << "Usage: sp_recon [--demo | --export-dna <output.json>]\n";
+        std::cout << "Usage: sp_recon [--demo | --export-dna <out.json> | --pcap <file.pcap> [--out <out.json>]]\n";
     }
     return 0;
 }

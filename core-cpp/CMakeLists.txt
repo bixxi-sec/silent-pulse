@@ -23,6 +23,7 @@ endif()
 add_library(silent_pulse_core STATIC
     src/version.cpp
     src/net/packet.cpp
+    src/net/pcap_reader.cpp
     src/recon/fingerprint.cpp
     src/recon/tls_ja3.cpp
     src/dna/profiler.cpp
@@ -86,3 +87,15 @@ target_link_libraries(sp_dna_tests
 )
 
 add_test(NAME dna_profiler_tests COMMAND sp_dna_tests)
+
+add_executable(sp_pcap_tests
+    tests/test_pcap_reader.cpp
+)
+
+target_link_libraries(sp_pcap_tests
+    PRIVATE
+        silent_pulse_core
+        silent_pulse_warnings
+)
+
+add_test(NAME pcap_reader_tests COMMAND sp_pcap_tests)
