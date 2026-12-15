@@ -7,6 +7,7 @@
 //! - Cryptographic padding, Base64URL encoding, and Shannon entropy estimator
 
 pub mod aead;
+pub mod fragment;
 pub mod frame;
 pub mod hkdf;
 pub mod ratchet;

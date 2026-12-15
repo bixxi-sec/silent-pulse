@@ -1,16 +1,18 @@
 //! Isolated Loopback UDP Covert Channel Transport (`CovertPeer`).
 //!
-//! Performs an ephemeral X25519 handshake over a local UDP socket (`127.0.0.1`),
-//! establishes directional Forward-Secrecy ratchets (`c2s` and `s2c`), and
-//! exchanges ChaCha20-Poly1305 encrypted frames whose sizes and timing delays
-//! mimic the Network DNA learned by `core-cpp`.
+//! Uses a signatureless ephemeral X25519 handshake (no static ASCII magic bytes;
+//! HMAC-authenticated and padded to Network DNA packet sizes), directional
+//! Forward-Secrecy ratchets with 64-bit sliding-window replay protection,
+//! cover traffic (`FLAG_CHAFF`), and transparent fragmentation/reassembly.
 
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::thread;
 use std::time::Duration;
 
-use sp_crypto::frame::FRAME_OVERHEAD;
+use sp_crypto::fragment::{self, FragmentError, FragmentReassembler};
+use sp_crypto::frame::{FLAG_CHAFF, FLAG_FRAGMENT, FLAG_SHAPED, FRAME_OVERHEAD};
+use sp_crypto::hkdf::hmac_sha256;
 use sp_crypto::ratchet::SessionRatchet;
 use sp_crypto::rng;
 use sp_crypto::shaping::{self, ShapingError, SHAPE_LEN_PREFIX};
@@ -18,17 +20,19 @@ use sp_crypto::x25519::{EphemeralKeyPair, KEY_LEN};
 
 use crate::mimic::AdaptiveMimic;
 
-const HANDSHAKE_MAGIC: &[u8; 4] = b"SPH1";
-const HANDSHAKE_LEN: usize = 4 + KEY_LEN;
-const SESSION_SALT: &[u8] = b"silent-pulse-v1-lab-salt";
-const CTX_C2S: &[u8] = b"silent-pulse-v1-c2s";
-const CTX_S2C: &[u8] = b"silent-pulse-v1-s2c";
+const HANDSHAKE_AUTH_LEN: usize = 16;
+const HANDSHAKE_MIN_LEN: usize = KEY_LEN + HANDSHAKE_AUTH_LEN;
+const HANDSHAKE_DOMAIN_KEY: &[u8] = b"silent-pulse-v2-signatureless-hs";
+const SESSION_SALT: &[u8] = b"silent-pulse-v2-lab-salt";
+const CTX_C2S: &[u8] = b"silent-pulse-v2-c2s";
+const CTX_S2C: &[u8] = b"silent-pulse-v2-s2c";
 
 #[derive(Debug)]
 pub enum TransportError {
     Io(io::Error),
     HandshakeFailed(&'static str),
     Crypto(ShapingError),
+    Fragment(FragmentError),
 }
 
 impl From<io::Error> for TransportError {
@@ -43,6 +47,12 @@ impl From<ShapingError> for TransportError {
     }
 }
 
+impl From<FragmentError> for TransportError {
+    fn from(e: FragmentError) -> Self {
+        Self::Fragment(e)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SendMetrics {
     pub plaintext_len: usize,
@@ -51,16 +61,58 @@ pub struct SendMetrics {
     pub shannon_entropy: f64,
 }
 
+fn ct_eq_16(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != 16 || b.len() != 16 {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..16 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+/// Builds a signatureless handshake packet: `[x25519_pub:32][hmac_tag:16][random_dna_padding]`.
+fn build_handshake_packet(pub_key: &[u8; KEY_LEN], mimic: &AdaptiveMimic) -> Result<Vec<u8>, TransportError> {
+    let target_len = mimic.sample_packet_size(HANDSHAKE_MIN_LEN);
+    let mac = hmac_sha256(HANDSHAKE_DOMAIN_KEY, pub_key);
+
+    let mut pkt = vec![0u8; target_len];
+    pkt[..KEY_LEN].copy_from_slice(pub_key);
+    pkt[KEY_LEN..HANDSHAKE_MIN_LEN].copy_from_slice(&mac[..HANDSHAKE_AUTH_LEN]);
+    if target_len > HANDSHAKE_MIN_LEN {
+        rng::fill_random(&mut pkt[HANDSHAKE_MIN_LEN..])
+            .map_err(|_| TransportError::HandshakeFailed("rng failed"))?;
+    }
+    Ok(pkt)
+}
+
+/// Verifies a signatureless handshake packet and extracts the peer's X25519 public key.
+fn verify_handshake_packet(raw: &[u8]) -> Result<[u8; KEY_LEN], TransportError> {
+    if raw.len() < HANDSHAKE_MIN_LEN {
+        return Err(TransportError::HandshakeFailed("handshake packet too short"));
+    }
+    let mut peer_pub = [0u8; KEY_LEN];
+    peer_pub.copy_from_slice(&raw[..KEY_LEN]);
+    let expected = hmac_sha256(HANDSHAKE_DOMAIN_KEY, &peer_pub);
+    if !ct_eq_16(&expected[..HANDSHAKE_AUTH_LEN], &raw[KEY_LEN..HANDSHAKE_MIN_LEN]) {
+        return Err(TransportError::HandshakeFailed("handshake auth tag mismatch"));
+    }
+    Ok(peer_pub)
+}
+
 pub struct CovertPeer {
     socket: UdpSocket,
     peer_addr: SocketAddr,
     tx_ratchet: SessionRatchet,
     rx_ratchet: SessionRatchet,
     mimic: AdaptiveMimic,
+    reassembler: FragmentReassembler,
+    next_msg_id: u16,
 }
 
 impl CovertPeer {
-    /// Initiates a covert session with `responder_addr` on local loopback.
+    /// Initiates a signatureless covert session with `responder_addr` on local loopback.
     pub fn connect_loopback(
         responder_addr: SocketAddr,
         mimic: AdaptiveMimic,
@@ -71,19 +123,13 @@ impl CovertPeer {
         let secret = rng::random_32().map_err(|_| TransportError::HandshakeFailed("rng failed"))?;
         let kp = EphemeralKeyPair::from_secret_bytes(secret);
 
-        let mut hello = [0u8; HANDSHAKE_LEN];
-        hello[..4].copy_from_slice(HANDSHAKE_MAGIC);
-        hello[4..].copy_from_slice(&kp.public_bytes());
+        let hello = build_handshake_packet(&kp.public_bytes(), &mimic)?;
         socket.send_to(&hello, responder_addr)?;
 
-        let mut reply = [0u8; HANDSHAKE_LEN];
-        let (n, from) = socket.recv_from(&mut reply)?;
-        if n != HANDSHAKE_LEN || &reply[..4] != HANDSHAKE_MAGIC {
-            return Err(TransportError::HandshakeFailed("invalid responder hello"));
-        }
+        let mut reply_buf = [0u8; 2048];
+        let (n, from) = socket.recv_from(&mut reply_buf)?;
+        let peer_pub = verify_handshake_packet(&reply_buf[..n])?;
 
-        let mut peer_pub = [0u8; KEY_LEN];
-        peer_pub.copy_from_slice(&reply[4..]);
         let shared = kp
             .diffie_hellman(&peer_pub)
             .ok_or(TransportError::HandshakeFailed("low-order peer key"))?;
@@ -94,24 +140,21 @@ impl CovertPeer {
             tx_ratchet: SessionRatchet::from_shared_secret(&shared, SESSION_SALT, CTX_C2S),
             rx_ratchet: SessionRatchet::from_shared_secret(&shared, SESSION_SALT, CTX_S2C),
             mimic,
+            reassembler: FragmentReassembler::new(),
+            next_msg_id: 1,
         })
     }
 
-    /// Accepts a single incoming covert session on an already-bound loopback UDP socket.
+    /// Accepts a single incoming signatureless covert session on a bound loopback UDP socket.
     pub fn accept_loopback(
         socket: UdpSocket,
         mimic: AdaptiveMimic,
     ) -> Result<Self, TransportError> {
         socket.set_read_timeout(Some(Duration::from_secs(5)))?;
 
-        let mut hello = [0u8; HANDSHAKE_LEN];
-        let (n, peer_addr) = socket.recv_from(&mut hello)?;
-        if n != HANDSHAKE_LEN || &hello[..4] != HANDSHAKE_MAGIC {
-            return Err(TransportError::HandshakeFailed("invalid initiator hello"));
-        }
-
-        let mut peer_pub = [0u8; KEY_LEN];
-        peer_pub.copy_from_slice(&hello[4..]);
+        let mut hello_buf = [0u8; 2048];
+        let (n, peer_addr) = socket.recv_from(&mut hello_buf)?;
+        let peer_pub = verify_handshake_packet(&hello_buf[..n])?;
 
         let secret = rng::random_32().map_err(|_| TransportError::HandshakeFailed("rng failed"))?;
         let kp = EphemeralKeyPair::from_secret_bytes(secret);
@@ -119,9 +162,7 @@ impl CovertPeer {
             .diffie_hellman(&peer_pub)
             .ok_or(TransportError::HandshakeFailed("low-order peer key"))?;
 
-        let mut reply = [0u8; HANDSHAKE_LEN];
-        reply[..4].copy_from_slice(HANDSHAKE_MAGIC);
-        reply[4..].copy_from_slice(&kp.public_bytes());
+        let reply = build_handshake_packet(&kp.public_bytes(), &mimic)?;
         socket.send_to(&reply, peer_addr)?;
 
         Ok(Self {
@@ -130,6 +171,8 @@ impl CovertPeer {
             tx_ratchet: SessionRatchet::from_shared_secret(&shared, SESSION_SALT, CTX_S2C),
             rx_ratchet: SessionRatchet::from_shared_secret(&shared, SESSION_SALT, CTX_C2S),
             mimic,
+            reassembler: FragmentReassembler::new(),
+            next_msg_id: 1,
         })
     }
 
@@ -160,12 +203,91 @@ impl CovertPeer {
         })
     }
 
-    /// Receives, authenticates, decrypts, and unpads a shaped covert frame.
+    /// Transmits an encrypted cover-traffic (chaff) packet matching the Network DNA.
+    pub fn send_chaff(&mut self, apply_delay: bool) -> Result<SendMetrics, TransportError> {
+        let min_frame = FRAME_OVERHEAD + SHAPE_LEN_PREFIX;
+        let target_size = self.mimic.sample_packet_size(min_frame);
+        let delay = self.mimic.sample_inter_arrival();
+
+        if apply_delay {
+            thread::sleep(delay);
+        }
+
+        let frame = shaping::seal_chaff_frame(&mut self.tx_ratchet, target_size)?;
+        let entropy = shaping::shannon_entropy(&frame);
+        self.socket.send_to(&frame, self.peer_addr)?;
+
+        Ok(SendMetrics {
+            plaintext_len: 0,
+            wire_frame_len: frame.len(),
+            delay_us: delay.as_micros() as u64,
+            shannon_entropy: entropy,
+        })
+    }
+
+    /// Automatically fragments an arbitrary payload into DNA-sized encrypted packets.
+    pub fn send_fragmented(
+        &mut self,
+        payload: &[u8],
+        max_chunk_payload: usize,
+        apply_delay: bool,
+    ) -> Result<Vec<SendMetrics>, TransportError> {
+        let msg_id = self.next_msg_id;
+        self.next_msg_id = self.next_msg_id.wrapping_add(1);
+
+        let frags = fragment::split_fragments(msg_id, payload, max_chunk_payload)?;
+        let mut metrics = Vec::with_capacity(frags.len());
+
+        for frag in frags {
+            let min_frame = FRAME_OVERHEAD + SHAPE_LEN_PREFIX + frag.len();
+            let target_size = self.mimic.sample_packet_size(min_frame);
+            let delay = self.mimic.sample_inter_arrival();
+
+            if apply_delay {
+                thread::sleep(delay);
+            }
+
+            let frame = shaping::seal_shaped_frame_with_flags(
+                &mut self.tx_ratchet,
+                FLAG_SHAPED | FLAG_FRAGMENT,
+                &frag,
+                target_size,
+            )?;
+            let entropy = shaping::shannon_entropy(&frame);
+            self.socket.send_to(&frame, self.peer_addr)?;
+
+            metrics.push(SendMetrics {
+                plaintext_len: frag.len(),
+                wire_frame_len: frame.len(),
+                delay_us: delay.as_micros() as u64,
+                shannon_entropy: entropy,
+            });
+        }
+        Ok(metrics)
+    }
+
+    /// Receives, authenticates, decrypts, and unpads the next real payload.
+    /// Automatically discards encrypted chaff (`FLAG_CHAFF`) and reassembles fragmented
+    /// messages (`FLAG_FRAGMENT`) transparently.
     pub fn recv_mimicked(&mut self) -> Result<(Vec<u8>, usize), TransportError> {
         let mut buf = [0u8; 2048];
-        let (n, _) = self.socket.recv_from(&mut buf)?;
-        let plaintext = shaping::open_shaped_frame(&mut self.rx_ratchet, &buf[..n])?;
-        Ok((plaintext, n))
+        loop {
+            let (n, _) = self.socket.recv_from(&mut buf)?;
+            let (flags, plaintext) =
+                shaping::open_shaped_frame_with_flags(&mut self.rx_ratchet, &buf[..n])?;
+
+            if (flags & FLAG_CHAFF) != 0 {
+                // Authenticated cover traffic; silently ignore and wait for real data
+                continue;
+            }
+            if (flags & FLAG_FRAGMENT) != 0 {
+                if let Some((_msg_id, full_payload)) = self.reassembler.insert(&plaintext)? {
+                    return Ok((full_payload, n));
+                }
+                continue;
+            }
+            return Ok((plaintext, n));
+        }
     }
 }
 
@@ -197,39 +319,44 @@ mod tests {
     }
 
     #[test]
-    fn loopback_end_to_end_mimicked_transfer() {
+    fn loopback_signatureless_chaff_and_fragmented_transfer() {
         let server_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let server_addr = server_sock.local_addr().unwrap();
         let server_mimic = test_mimic();
 
+        let large_blob: Vec<u8> = (0..600).map(|i| (i % 251) as u8).collect();
+        let expected_blob = large_blob.clone();
+
         let server_thread = thread::spawn(move || {
             let mut peer = CovertPeer::accept_loopback(server_sock, server_mimic).unwrap();
+
+            // Chaff packet sent before msg1 should be silently skipped
             let (msg1, wire1) = peer.recv_mimicked().unwrap();
-            assert_eq!(msg1, b"hello from silent-pulse initiator");
+            assert_eq!(msg1, b"hello signatureless silent-pulse");
             assert!((129..=512).contains(&wire1));
 
-            let (msg2, wire2) = peer.recv_mimicked().unwrap();
-            assert_eq!(msg2, b"second ratcheted payload");
-            assert!((129..=512).contains(&wire2));
+            // Fragmented 600-byte blob reassembled transparently
+            let (reassembled, _) = peer.recv_mimicked().unwrap();
+            assert_eq!(reassembled, expected_blob);
 
-            // Bidirectional reply
-            peer.send_mimicked(b"ack-from-responder", false).unwrap();
+            peer.send_mimicked(b"ack-v2", false).unwrap();
         });
 
         let mut client = CovertPeer::connect_loopback(server_addr, test_mimic()).unwrap();
+        let chaff = client.send_chaff(false).unwrap();
+        assert_eq!(chaff.plaintext_len, 0);
+        assert!((129..=512).contains(&chaff.wire_frame_len));
+
         let m1 = client
-            .send_mimicked(b"hello from silent-pulse initiator", true)
+            .send_mimicked(b"hello signatureless silent-pulse", false)
             .unwrap();
         assert!((129..=512).contains(&m1.wire_frame_len));
 
-        let m2 = client
-            .send_mimicked(b"second ratcheted payload", true)
-            .unwrap();
-        assert!((129..=512).contains(&m2.wire_frame_len));
+        let frag_metrics = client.send_fragmented(&large_blob, 100, false).unwrap();
+        assert_eq!(frag_metrics.len(), 6);
 
-        let (reply, reply_wire) = client.recv_mimicked().unwrap();
-        assert_eq!(reply, b"ack-from-responder");
-        assert!((129..=512).contains(&reply_wire));
+        let (reply, _) = client.recv_mimicked().unwrap();
+        assert_eq!(reply, b"ack-v2");
 
         server_thread.join().unwrap();
     }

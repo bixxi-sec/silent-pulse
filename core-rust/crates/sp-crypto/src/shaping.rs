@@ -1,6 +1,6 @@
 //! Entropy analysis, cryptographic size shaping (padding), and traffic-safe encoding.
 
-use crate::frame::{self, FrameError, FLAG_SHAPED, FRAME_OVERHEAD};
+use crate::frame::{self, FrameError, FLAG_CHAFF, FLAG_SHAPED, FRAME_OVERHEAD};
 use crate::ratchet::SessionRatchet;
 use crate::rng;
 
@@ -81,10 +81,11 @@ pub fn unpad(padded: &[u8]) -> Result<Vec<u8>, ShapingError> {
     Ok(padded[SHAPE_LEN_PREFIX..SHAPE_LEN_PREFIX + real_len].to_vec())
 }
 
-/// Pads and encrypts `plaintext` so the resulting outer binary frame is EXACTLY
-/// `target_frame_size` bytes long (matching a sampled Network DNA packet size).
-pub fn seal_shaped_frame(
+/// Pads and encrypts `plaintext` with custom `flags` so the outer binary frame is
+/// `target_frame_size` bytes long.
+pub fn seal_shaped_frame_with_flags(
     ratchet: &mut SessionRatchet,
+    flags: u8,
     plaintext: &[u8],
     target_frame_size: usize,
 ) -> Result<Vec<u8>, ShapingError> {
@@ -97,8 +98,36 @@ pub fn seal_shaped_frame(
     }
     let target_inner = target_frame_size - FRAME_OVERHEAD;
     let padded = pad_to_size(plaintext, target_inner)?;
-    let frame = frame::seal_frame(ratchet, FLAG_SHAPED, &padded)?;
+    let frame = frame::seal_frame(ratchet, flags, &padded)?;
     Ok(frame)
+}
+
+/// Pads and encrypts `plaintext` so the resulting outer binary frame is EXACTLY
+/// `target_frame_size` bytes long (matching a sampled Network DNA packet size).
+pub fn seal_shaped_frame(
+    ratchet: &mut SessionRatchet,
+    plaintext: &[u8],
+    target_frame_size: usize,
+) -> Result<Vec<u8>, ShapingError> {
+    seal_shaped_frame_with_flags(ratchet, FLAG_SHAPED, plaintext, target_frame_size)
+}
+
+/// Generates an indistinguishable encrypted chaff (cover-traffic) frame of `target_frame_size` bytes.
+pub fn seal_chaff_frame(
+    ratchet: &mut SessionRatchet,
+    target_frame_size: usize,
+) -> Result<Vec<u8>, ShapingError> {
+    seal_shaped_frame_with_flags(ratchet, FLAG_SHAPED | FLAG_CHAFF, &[], target_frame_size)
+}
+
+/// Decrypts a shaped Silent-Pulse frame, returning `(flags, plaintext)`.
+pub fn open_shaped_frame_with_flags(
+    ratchet: &mut SessionRatchet,
+    raw_frame: &[u8],
+) -> Result<(u8, Vec<u8>), ShapingError> {
+    let decoded = frame::open_frame(ratchet, raw_frame)?;
+    let plain = unpad(&decoded.plaintext)?;
+    Ok((decoded.flags, plain))
 }
 
 /// Decrypts a shaped Silent-Pulse frame and strips its padding.
@@ -106,8 +135,8 @@ pub fn open_shaped_frame(
     ratchet: &mut SessionRatchet,
     raw_frame: &[u8],
 ) -> Result<Vec<u8>, ShapingError> {
-    let decoded = frame::open_frame(ratchet, raw_frame)?;
-    unpad(&decoded.plaintext)
+    let (_, plain) = open_shaped_frame_with_flags(ratchet, raw_frame)?;
+    Ok(plain)
 }
 
 const B64URL_ALPHABET: &[u8; 64] =

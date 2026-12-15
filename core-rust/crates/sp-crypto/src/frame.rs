@@ -1,6 +1,6 @@
-//! Silent-Pulse Authenticated Binary Framing.
+//! Authenticated binary framing with sliding-window replay protection.
 //!
-//! Wire format (28 bytes total overhead):
+//! Wire format (28 bytes overhead):
 //! ```text
 //! +-----------+-------+-----------------+-------------+------------------+------------------+
 //! | version:1 | flg:1 | counter:8 (BE)  | len:2 (BE)  | ciphertext:len   | poly1305_tag:16  |
@@ -9,7 +9,7 @@
 //! ```
 
 use crate::aead::{self, TAG_LEN};
-use crate::ratchet::SessionRatchet;
+use crate::ratchet::{ReplayError, SessionRatchet};
 
 pub const FRAME_VERSION: u8 = 0x01;
 pub const FRAME_HEADER_LEN: usize = 12;
@@ -18,6 +18,8 @@ pub const FRAME_OVERHEAD: usize = FRAME_HEADER_LEN + TAG_LEN;
 pub const FLAG_DATA: u8 = 0x00;
 pub const FLAG_SHAPED: u8 = 0x01;
 pub const FLAG_CONTROL: u8 = 0x02;
+pub const FLAG_CHAFF: u8 = 0x04;
+pub const FLAG_FRAGMENT: u8 = 0x08;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
@@ -25,7 +27,8 @@ pub enum FrameError {
     FrameTooShort,
     UnsupportedVersion(u8),
     LengthMismatch,
-    UnexpectedCounter { expected: u64, got: u64 },
+    ReplayDetected,
+    CounterOutOfWindow,
     AuthenticationFailed,
 }
 
@@ -61,8 +64,8 @@ pub fn seal_frame(
     Ok(frame)
 }
 
-/// Authenticates and decrypts a Silent-Pulse binary frame.
-/// Only advances `ratchet` if header validation, counter check, and AEAD verification all succeed.
+/// Authenticates and decrypts a Silent-Pulse binary frame with out-of-order support.
+/// Only mutates `ratchet` after header, replay-window, and AEAD checks all pass.
 pub fn open_frame(
     ratchet: &mut SessionRatchet,
     raw_frame: &[u8],
@@ -88,24 +91,26 @@ pub fn open_frame(
         return Err(FrameError::LengthMismatch);
     }
 
-    let expected_counter = ratchet.counter();
-    if counter != expected_counter {
-        return Err(FrameError::UnexpectedCounter {
-            expected: expected_counter,
-            got: counter,
+    if let Err(e) = ratchet.check_replay(counter) {
+        return Err(match e {
+            ReplayError::Duplicate => FrameError::ReplayDetected,
+            ReplayError::TooOld => FrameError::CounterOutOfWindow,
         });
     }
+
+    let mk = ratchet
+        .peek_key_for_counter(counter)
+        .ok_or(FrameError::CounterOutOfWindow)?;
 
     let ciphertext = &raw_frame[FRAME_HEADER_LEN..FRAME_HEADER_LEN + payload_len];
     let mut tag = [0u8; TAG_LEN];
     tag.copy_from_slice(&raw_frame[FRAME_HEADER_LEN + payload_len..]);
 
-    let mk = ratchet.peek_message_key();
     let plaintext = aead::open(&mk.key, &mk.nonce, header, ciphertext, &tag)
         .map_err(|_| FrameError::AuthenticationFailed)?;
 
-    // Commit ratchet advance ONLY after cryptographic verification succeeds
-    ratchet.advance();
+    // Commit ratchet advance and replay bitmap only after valid AEAD tag
+    ratchet.commit_counter(counter);
 
     Ok(DecodedFrame {
         version,
@@ -122,7 +127,7 @@ mod tests {
     use crate::x25519::EphemeralKeyPair;
 
     #[test]
-    fn seal_open_and_tamper_resilience() {
+    fn seal_open_out_of_order_and_tamper_resilience() {
         let alice = EphemeralKeyPair::from_secret_bytes(random_32().unwrap());
         let bob = EphemeralKeyPair::from_secret_bytes(random_32().unwrap());
         let shared = alice.diffie_hellman(&bob.public_bytes()).unwrap();
@@ -130,33 +135,27 @@ mod tests {
         let mut tx = SessionRatchet::from_shared_secret(&shared, b"salt", b"sp-frame-test");
         let mut rx = SessionRatchet::from_shared_secret(&shared, b"salt", b"sp-frame-test");
 
-        let frame0 = seal_frame(&mut tx, FLAG_DATA, b"silent-pulse beacon #0").unwrap();
-        assert_eq!(frame0.len(), FRAME_OVERHEAD + 22);
+        let frame0 = seal_frame(&mut tx, FLAG_DATA, b"msg-0").unwrap();
+        let frame1 = seal_frame(&mut tx, FLAG_CONTROL, b"msg-1").unwrap();
+        let frame2 = seal_frame(&mut tx, FLAG_DATA, b"msg-2").unwrap();
 
-        // Tampered header (flags byte) must fail AND must not advance rx ratchet
-        let mut tampered = frame0.clone();
+        // Tampered header must fail and not mutate rx state
+        let mut tampered = frame1.clone();
         tampered[1] ^= 0xFF;
         assert_eq!(open_frame(&mut rx, &tampered), Err(FrameError::AuthenticationFailed));
         assert_eq!(rx.counter(), 0);
 
-        // Legitimate frame0 still decrypts cleanly
-        let decoded0 = open_frame(&mut rx, &frame0).unwrap();
-        assert_eq!(decoded0.counter, 0);
-        assert_eq!(decoded0.flags, FLAG_DATA);
-        assert_eq!(decoded0.plaintext, b"silent-pulse beacon #0");
-        assert_eq!(rx.counter(), 1);
+        // Out-of-order delivery: #2 -> #0 -> #1
+        let d2 = open_frame(&mut rx, &frame2).unwrap();
+        assert_eq!(d2.plaintext, b"msg-2");
 
-        // Replaying frame0 is rejected via counter check
-        assert_eq!(
-            open_frame(&mut rx, &frame0),
-            Err(FrameError::UnexpectedCounter { expected: 1, got: 0 })
-        );
+        let d0 = open_frame(&mut rx, &frame0).unwrap();
+        assert_eq!(d0.plaintext, b"msg-0");
 
-        // Second frame uses ratcheted key
-        let frame1 = seal_frame(&mut tx, FLAG_CONTROL, b"rekey-ack").unwrap();
-        let decoded1 = open_frame(&mut rx, &frame1).unwrap();
-        assert_eq!(decoded1.counter, 1);
-        assert_eq!(decoded1.flags, FLAG_CONTROL);
-        assert_eq!(decoded1.plaintext, b"rekey-ack");
+        let d1 = open_frame(&mut rx, &frame1).unwrap();
+        assert_eq!(d1.plaintext, b"msg-1");
+
+        // Replay must be rejected
+        assert_eq!(open_frame(&mut rx, &frame0), Err(FrameError::ReplayDetected));
     }
 }
