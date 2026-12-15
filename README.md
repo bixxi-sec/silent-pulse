@@ -68,12 +68,17 @@ ctest --test-dir core-cpp/build --output-on-failure
 ### 2. Test & Run Rust Adaptive Channel (`core-rust`)
 ```powershell
 cargo test --manifest-path core-rust/Cargo.toml --workspace
+cargo build --release --manifest-path core-rust/Cargo.toml --bin sp-channel
+```
 
-# Run 300 signatureless encrypted loopback UDP packets mimicking the C++ Network DNA
-cargo run --manifest-path core-rust/Cargo.toml --bin sp-channel -- `
-  --dna core-cpp/build/sample_dna.json `
-  --count 300 --no-sleep --quiet `
-  --export-telemetry lab-python/results/silent_pulse_telemetry.csv
+**Live Two-Node Mode (Host ↔ Local VM or Two Terminals):**
+```powershell
+# Machine A (Listener):
+.\core-rust\target\release\sp-channel.exe --mode listen --bind 0.0.0.0:4443 --dna sample_dna.json --out-dir received
+
+# Machine B (Interactive encrypted chat, or add --file <path> for SHA-256 verified file transfer):
+.\core-rust\target\release\sp-channel.exe --mode send --target <LISTENER_IP>:4443 --dna sample_dna.json
+.\core-rust\target\release\sp-channel.exe --mode send --target <LISTENER_IP>:4443 --dna sample_dna.json --file secret_test.txt
 ```
 
 ### 3. Run Multi-Model Local AI & Statistical Stealth Benchmark (`lab-python`)

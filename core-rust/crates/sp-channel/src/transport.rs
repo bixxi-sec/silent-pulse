@@ -112,13 +112,15 @@ pub struct CovertPeer {
 }
 
 impl CovertPeer {
-    /// Initiates a signatureless covert session with `responder_addr` on local loopback.
-    pub fn connect_loopback(
+    /// Initiates a signatureless covert session with `responder_addr` over any UDP interface.
+    pub fn connect(
+        bind_addr: &str,
         responder_addr: SocketAddr,
         mimic: AdaptiveMimic,
+        read_timeout: Option<Duration>,
     ) -> Result<Self, TransportError> {
-        let socket = UdpSocket::bind("127.0.0.1:0")?;
-        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let socket = UdpSocket::bind(bind_addr)?;
+        socket.set_read_timeout(read_timeout)?;
 
         let secret = rng::random_32().map_err(|_| TransportError::HandshakeFailed("rng failed"))?;
         let kp = EphemeralKeyPair::from_secret_bytes(secret);
@@ -145,12 +147,21 @@ impl CovertPeer {
         })
     }
 
-    /// Accepts a single incoming signatureless covert session on a bound loopback UDP socket.
-    pub fn accept_loopback(
-        socket: UdpSocket,
+    /// Initiates a signatureless covert session with `responder_addr` on local loopback.
+    pub fn connect_loopback(
+        responder_addr: SocketAddr,
         mimic: AdaptiveMimic,
     ) -> Result<Self, TransportError> {
-        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+        Self::connect("127.0.0.1:0", responder_addr, mimic, Some(Duration::from_secs(5)))
+    }
+
+    /// Accepts a single incoming signatureless covert session on an already-bound UDP socket.
+    pub fn accept_socket(
+        socket: UdpSocket,
+        mimic: AdaptiveMimic,
+        read_timeout: Option<Duration>,
+    ) -> Result<Self, TransportError> {
+        socket.set_read_timeout(read_timeout)?;
 
         let mut hello_buf = [0u8; 2048];
         let (n, peer_addr) = socket.recv_from(&mut hello_buf)?;
@@ -174,6 +185,22 @@ impl CovertPeer {
             reassembler: FragmentReassembler::new(),
             next_msg_id: 1,
         })
+    }
+
+    /// Accepts a single incoming signatureless covert session on a bound loopback UDP socket.
+    pub fn accept_loopback(
+        socket: UdpSocket,
+        mimic: AdaptiveMimic,
+    ) -> Result<Self, TransportError> {
+        Self::accept_socket(socket, mimic, Some(Duration::from_secs(5)))
+    }
+
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.peer_addr
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.socket.local_addr()
     }
 
     /// Encrypts, shapes to a Network DNA packet size, optionally sleeps for a
