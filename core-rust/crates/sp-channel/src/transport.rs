@@ -294,14 +294,24 @@ impl CovertPeer {
     }
 
     /// Receives, authenticates, decrypts, and unpads the next real payload.
-    /// Automatically discards encrypted chaff (`FLAG_CHAFF`) and reassembles fragmented
-    /// messages (`FLAG_FRAGMENT`) transparently.
+    /// Automatically ignores stray/duplicated packets (e.g. duplicate handshake or
+    /// replayed UDP frames on bridged interfaces), discards encrypted chaff (`FLAG_CHAFF`),
+    /// and transparently reassembles fragmented messages (`FLAG_FRAGMENT`).
     pub fn recv_mimicked(&mut self) -> Result<(Vec<u8>, usize), TransportError> {
         let mut buf = [0u8; 2048];
         loop {
-            let (n, _) = self.socket.recv_from(&mut buf)?;
-            let (flags, plaintext) =
-                shaping::open_shaped_frame_with_flags(&mut self.rx_ratchet, &buf[..n])?;
+            let (n, from) = self.socket.recv_from(&mut buf)?;
+            if from != self.peer_addr {
+                continue;
+            }
+            let (flags, plaintext) = match shaping::open_shaped_frame_with_flags(&mut self.rx_ratchet, &buf[..n]) {
+                Ok(v) => v,
+                Err(_) => {
+                    // Ignore duplicate handshake copies, replayed UDP duplicates, or forged packets
+                    // without tearing down the live session.
+                    continue;
+                }
+            };
 
             if (flags & FLAG_CHAFF) != 0 {
                 // Authenticated cover traffic; silently ignore and wait for real data
