@@ -149,12 +149,82 @@ void test_malformed_frames() {
     assert(!silent_pulse::net::parse_udp(bad_udp).has_value());
 }
 
+void test_ipv6_udp_dns_query() {
+    // Ethernet II (14B) + IPv6 (40B) + UDP (8B) + DNS Query for "api.lab.local" (31B)
+    const std::vector<std::uint8_t> dns_query = {
+        0xab, 0xcd,              // Tx ID
+        0x01, 0x00,              // Standard Query (QR=0)
+        0x00, 0x01,              // QDCOUNT = 1
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // QNAME: [3]api[3]lab[5]local[0]
+        3, 'a', 'p', 'i',
+        3, 'l', 'a', 'b',
+        5, 'l', 'o', 'c', 'a', 'l',
+        0,
+        0x00, 0x1c,              // QTYPE = AAAA (28)
+        0x00, 0x01,              // QCLASS = IN (1)
+    };
+
+    const auto udp_len = static_cast<std::uint16_t>(8 + dns_query.size());
+    std::vector<std::uint8_t> raw = {
+        // Ethernet II (EtherType = IPv6 0x86DD)
+        0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+        0x86, 0xdd,
+
+        // IPv6 Header (40 bytes)
+        0x60, 0x00, 0x00, 0x00,  // Version=6, TC=0, FlowLabel=0
+        static_cast<std::uint8_t>((udp_len >> 8U) & 0xFFU),
+        static_cast<std::uint8_t>(udp_len & 0xFFU),
+        0x11,                    // NextHeader = UDP (17)
+        0x40,                    // HopLimit = 64
+        // Src IPv6: 2001:db8::1
+        0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        // Dst IPv6: 2001:db8::53
+        0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x53,
+
+        // UDP Header (8 bytes): 54000 -> 53
+        0xd2, 0xf0,
+        0x00, 0x35,
+        static_cast<std::uint8_t>((udp_len >> 8U) & 0xFFU),
+        static_cast<std::uint8_t>(udp_len & 0xFFU),
+        0x00, 0x00,
+    };
+    raw.insert(raw.end(), dns_query.begin(), dns_query.end());
+
+    std::vector<std::byte> frame;
+    frame.reserve(raw.size());
+    for (std::uint8_t b : raw) {
+        frame.push_back(static_cast<std::byte>(b));
+    }
+
+    const auto pkt = silent_pulse::net::parse_packet(frame);
+    assert(pkt.has_value());
+    assert(!pkt->ipv4.has_value());
+    assert(pkt->ipv6.has_value());
+    assert(pkt->ipv6->version == 6);
+    assert(pkt->ipv6->hop_limit == 64);
+    assert(silent_pulse::net::format_ipv6(pkt->ipv6->src_ip) == "2001:db8:0:0:0:0:0:1");
+
+    assert(pkt->udp.has_value());
+    assert(pkt->udp->dst_port == 53);
+
+    const auto dns = silent_pulse::net::parse_dns_query(pkt->udp->payload);
+    assert(dns.has_value());
+    assert(dns->tx_id == 0xabcdU);
+    assert(dns->qname == "api.lab.local");
+    assert(dns->qtype == 28);
+}
+
 }  // namespace
 
 int main() {
     test_ethernet_ipv4_tcp_syn();
     test_vlan_ipv4_udp_payload();
     test_malformed_frames();
+    test_ipv6_udp_dns_query();
     std::cout << "[PASS] packet parser tests passed.\n";
     return 0;
 }

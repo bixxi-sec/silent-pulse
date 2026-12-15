@@ -10,8 +10,10 @@ namespace {
 constexpr std::size_t kEthernetHeaderMinLen = 14;
 constexpr std::size_t kVlanTagLen = 4;
 constexpr std::size_t kIpv4HeaderMinLen = 20;
+constexpr std::size_t kIpv6HeaderLen = 40;
 constexpr std::size_t kTcpHeaderMinLen = 20;
 constexpr std::size_t kUdpHeaderLen = 8;
+constexpr std::size_t kDnsHeaderLen = 12;
 }  // namespace
 
 std::optional<EthernetHeader> parse_ethernet(std::span<const std::byte> frame) noexcept {
@@ -96,6 +98,87 @@ std::optional<Ipv4Header> parse_ipv4(std::span<const std::byte> data) noexcept {
     return hdr;
 }
 
+std::optional<Ipv6Header> parse_ipv6(std::span<const std::byte> data) noexcept {
+    if (data.size() < kIpv6HeaderLen) {
+        return std::nullopt;
+    }
+
+    const std::uint32_t ver_tc_fl = read_be32(data, 0);
+    const auto version = static_cast<std::uint8_t>((ver_tc_fl >> 28U) & 0x0FU);
+    if (version != 6) {
+        return std::nullopt;
+    }
+
+    const std::uint16_t payload_length = read_be16(data, 4);
+    if (static_cast<std::size_t>(kIpv6HeaderLen) + payload_length > data.size()) {
+        return std::nullopt;
+    }
+
+    Ipv6Header hdr{};
+    hdr.version = version;
+    hdr.traffic_class = static_cast<std::uint8_t>((ver_tc_fl >> 20U) & 0xFFU);
+    hdr.flow_label = ver_tc_fl & 0x000FFFFFU;
+    hdr.payload_length = payload_length;
+    hdr.next_header = read_u8(data, 6);
+    hdr.hop_limit = read_u8(data, 7);
+
+    for (std::size_t i = 0; i < 16; ++i) {
+        hdr.src_ip[i] = read_u8(data, 8 + i);
+        hdr.dst_ip[i] = read_u8(data, 24 + i);
+    }
+
+    hdr.payload = data.subspan(kIpv6HeaderLen, payload_length);
+    return hdr;
+}
+
+std::optional<DnsQueryInfo> parse_dns_query(std::span<const std::byte> udp_payload) {
+    if (udp_payload.size() < kDnsHeaderLen + 5) {
+        return std::nullopt;
+    }
+
+    const std::uint16_t flags = read_be16(udp_payload, 2);
+    const bool is_response = (flags & 0x8000U) != 0;
+    const std::uint16_t qdcount = read_be16(udp_payload, 4);
+    if (is_response || qdcount == 0) {
+        return std::nullopt;
+    }
+
+    std::string qname;
+    std::size_t offset = kDnsHeaderLen;
+    while (offset < udp_payload.size()) {
+        const std::uint8_t label_len = read_u8(udp_payload, offset);
+        offset += 1;
+        if (label_len == 0) {
+            break;
+        }
+        // Reject DNS compression pointers or invalid label lengths in first QNAME
+        if ((label_len & 0xC0U) != 0 || label_len > 63 || offset + label_len > udp_payload.size()) {
+            return std::nullopt;
+        }
+        if (!qname.empty()) {
+            qname.push_back('.');
+        }
+        for (std::size_t i = 0; i < label_len; ++i) {
+            const unsigned char ch = read_u8(udp_payload, offset + i);
+            if (ch < 32 || ch > 126) {
+                return std::nullopt;
+            }
+            qname.push_back(static_cast<char>(ch));
+        }
+        offset += label_len;
+    }
+
+    if (qname.empty() || offset + 4 > udp_payload.size()) {
+        return std::nullopt;
+    }
+
+    DnsQueryInfo info{};
+    info.tx_id = read_be16(udp_payload, 0);
+    info.qname = std::move(qname);
+    info.qtype = read_be16(udp_payload, offset);
+    return info;
+}
+
 std::optional<TcpHeader> parse_tcp(std::span<const std::byte> data) noexcept {
     if (data.size() < kTcpHeaderMinLen) {
         return std::nullopt;
@@ -165,6 +248,15 @@ std::optional<ParsedPacket> parse_packet(std::span<const std::byte> raw_frame) n
                 pkt.udp = parse_udp(pkt.ipv4->payload);
             }
         }
+    } else if (pkt.ethernet.ethertype == static_cast<std::uint16_t>(EtherType::kIpv6)) {
+        pkt.ipv6 = parse_ipv6(pkt.ethernet.payload);
+        if (pkt.ipv6) {
+            if (pkt.ipv6->next_header == static_cast<std::uint8_t>(IpProtocol::kTcp)) {
+                pkt.tcp = parse_tcp(pkt.ipv6->payload);
+            } else if (pkt.ipv6->next_header == static_cast<std::uint8_t>(IpProtocol::kUdp)) {
+                pkt.udp = parse_udp(pkt.ipv6->payload);
+            }
+        }
     }
 
     return pkt;
@@ -180,6 +272,21 @@ std::string format_mac(const MacAddress& mac) {
 std::string format_ipv4(const Ipv4Address& ip) {
     char buf[16]{};
     std::snprintf(buf, sizeof(buf), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+    return std::string(buf);
+}
+
+std::string format_ipv6(const Ipv6Address& ip) {
+    char buf[40]{};
+    std::snprintf(
+        buf, sizeof(buf), "%x:%x:%x:%x:%x:%x:%x:%x",
+        (static_cast<unsigned>(ip[0]) << 8U) | ip[1],
+        (static_cast<unsigned>(ip[2]) << 8U) | ip[3],
+        (static_cast<unsigned>(ip[4]) << 8U) | ip[5],
+        (static_cast<unsigned>(ip[6]) << 8U) | ip[7],
+        (static_cast<unsigned>(ip[8]) << 8U) | ip[9],
+        (static_cast<unsigned>(ip[10]) << 8U) | ip[11],
+        (static_cast<unsigned>(ip[12]) << 8U) | ip[13],
+        (static_cast<unsigned>(ip[14]) << 8U) | ip[15]);
     return std::string(buf);
 }
 

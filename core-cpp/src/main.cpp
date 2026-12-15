@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "silent_pulse/dna/profiler.hpp"
+#include "silent_pulse/net/live_capture.hpp"
 #include "silent_pulse/net/packet.hpp"
 #include "silent_pulse/net/pcap_reader.hpp"
 #include "silent_pulse/version.hpp"
@@ -179,8 +180,51 @@ int main(int argc, char** argv) {
         } else {
             std::cout << profiler.to_json();
         }
+    } else if (argc > 2 && std::string_view(argv[1]) == "--iface") {
+        silent_pulse::net::LiveCaptureConfig cfg{};
+        cfg.interface_name = argv[2];
+        std::string out_path;
+        for (int i = 3; i + 1 < argc; ++i) {
+            const std::string_view flag(argv[i]);
+            if (flag == "--packets") {
+                cfg.max_packets = static_cast<std::size_t>(std::stoull(argv[i + 1]));
+            } else if (flag == "--timeout") {
+                cfg.timeout_sec = static_cast<std::uint32_t>(std::stoul(argv[i + 1]));
+            } else if (flag == "--out") {
+                out_path = argv[i + 1];
+            }
+        }
+
+        silent_pulse::dna::NetworkDnaProfiler profiler;
+        std::string err;
+        const bool ok = silent_pulse::net::LiveCapture::capture(
+            cfg,
+            [&profiler](std::span<const std::byte> frame, std::uint64_t ts_us) {
+                if (const auto parsed = silent_pulse::net::parse_packet(frame)) {
+                    profiler.observe(*parsed, ts_us);
+                }
+            },
+            err);
+
+        if (!ok) {
+            std::cerr << "Live capture error: " << err << "\n";
+            return 1;
+        }
+
+        if (!out_path.empty()) {
+            if (!profiler.export_json_file(out_path)) {
+                std::cerr << "Failed to write Network DNA JSON to: " << out_path << "\n";
+                return 1;
+            }
+            if (!json_only) {
+                std::cout << "Captured live traffic on '" << cfg.interface_name
+                          << "' -> exported Network DNA to: " << out_path << "\n";
+            }
+        } else {
+            std::cout << profiler.to_json();
+        }
     } else {
-        std::cout << "Usage: sp_recon [--demo | --export-dna <out.json> | --pcap <file.pcap> [--out <out.json>]] [--json-only]\n";
+        std::cout << "Usage: sp_recon [--demo | --export-dna <out.json> | --pcap <file.pcap> [--out <out.json>] | --iface <eth0> [--packets N] [--timeout S] [--out <out.json>]] [--json-only]\n";
     }
     return 0;
 }

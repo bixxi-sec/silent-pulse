@@ -233,11 +233,15 @@ void NetworkDnaProfiler::observe(const net::ParsedPacket& packet, std::uint64_t 
         }
     }
 
-    if (!packet.ipv4.has_value()) {
+    std::string src_ip;
+    if (packet.ipv4.has_value()) {
+        src_ip = net::format_ipv4(packet.ipv4->src_ip);
+    } else if (packet.ipv6.has_value()) {
+        src_ip = net::format_ipv6(packet.ipv6->src_ip);
+    } else {
         return;
     }
 
-    const std::string src_ip = net::format_ipv4(packet.ipv4->src_ip);
     HostProfile& host = hosts_[src_ip];
     if (host.ip.empty()) {
         host.ip = src_ip;
@@ -246,10 +250,12 @@ void NetworkDnaProfiler::observe(const net::ParsedPacket& packet, std::uint64_t 
     host.byte_count += packet.raw_length;
 
     if (packet.tcp.has_value()) {
-        if (const auto fp = recon::fingerprint_tcp_syn(*packet.ipv4, *packet.tcp)) {
-            if (host.os_family == recon::OsFamily::kUnknown || fp->confidence >= 70) {
-                host.os_family = fp->os_family;
-                host.os_signature = fp->signature;
+        if (packet.ipv4.has_value()) {
+            if (const auto fp = recon::fingerprint_tcp_syn(*packet.ipv4, *packet.tcp)) {
+                if (host.os_family == recon::OsFamily::kUnknown || fp->confidence >= 70) {
+                    host.os_family = fp->os_family;
+                    host.os_signature = fp->signature;
+                }
             }
         }
 
@@ -260,6 +266,10 @@ void NetworkDnaProfiler::observe(const net::ParsedPacket& packet, std::uint64_t 
                     push_unique(host.observed_snis, *tls->sni);
                 }
             }
+        }
+    } else if (packet.udp.has_value() && packet.udp->dst_port == 53 && !packet.udp->payload.empty()) {
+        if (const auto dns = net::parse_dns_query(packet.udp->payload)) {
+            push_unique(host.observed_dns_queries, dns->qname);
         }
     }
 }
@@ -356,6 +366,8 @@ std::string NetworkDnaProfiler::to_json() const {
         write_string_array_json(oss, h.ja3_hashes);
         oss << ",\n      \"observed_snis\": ";
         write_string_array_json(oss, h.observed_snis);
+        oss << ",\n      \"observed_dns_queries\": ";
+        write_string_array_json(oss, h.observed_dns_queries);
         oss << "\n    }";
         if (i + 1 < snap.hosts.size()) {
             oss << ',';

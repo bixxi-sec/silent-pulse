@@ -11,6 +11,7 @@ namespace silent_pulse::net {
 
 using MacAddress = std::array<std::uint8_t, 6>;
 using Ipv4Address = std::array<std::uint8_t, 4>;
+using Ipv6Address = std::array<std::uint8_t, 16>;
 
 enum class EtherType : std::uint16_t {
     kIpv4 = 0x0800,
@@ -51,6 +52,24 @@ struct Ipv4Header {
     std::span<const std::byte> payload{};
 };
 
+struct Ipv6Header {
+    std::uint8_t version{0};
+    std::uint8_t traffic_class{0};
+    std::uint32_t flow_label{0};
+    std::uint16_t payload_length{0};
+    std::uint8_t next_header{0};
+    std::uint8_t hop_limit{0};
+    Ipv6Address src_ip{};
+    Ipv6Address dst_ip{};
+    std::span<const std::byte> payload{};
+};
+
+struct DnsQueryInfo {
+    std::uint16_t tx_id{0};
+    std::string qname{};
+    std::uint16_t qtype{0};
+};
+
 struct TcpHeader {
     std::uint16_t src_port{0};
     std::uint16_t dst_port{0};
@@ -83,6 +102,7 @@ struct UdpHeader {
 struct ParsedPacket {
     EthernetHeader ethernet{};
     std::optional<Ipv4Header> ipv4{};
+    std::optional<Ipv6Header> ipv6{};
     std::optional<TcpHeader> tcp{};
     std::optional<UdpHeader> udp{};
     std::size_t raw_length{0};
@@ -91,8 +111,10 @@ struct ParsedPacket {
 // Individual layer parsers (zero-copy views into the input buffer)
 [[nodiscard]] std::optional<EthernetHeader> parse_ethernet(std::span<const std::byte> frame) noexcept;
 [[nodiscard]] std::optional<Ipv4Header> parse_ipv4(std::span<const std::byte> data) noexcept;
+[[nodiscard]] std::optional<Ipv6Header> parse_ipv6(std::span<const std::byte> data) noexcept;
 [[nodiscard]] std::optional<TcpHeader> parse_tcp(std::span<const std::byte> data) noexcept;
 [[nodiscard]] std::optional<UdpHeader> parse_udp(std::span<const std::byte> data) noexcept;
+[[nodiscard]] std::optional<DnsQueryInfo> parse_dns_query(std::span<const std::byte> udp_payload);
 
 // Full L2 -> L3 -> L4 pipeline parser
 [[nodiscard]] std::optional<ParsedPacket> parse_packet(std::span<const std::byte> raw_frame) noexcept;
@@ -100,5 +122,6 @@ struct ParsedPacket {
 // Formatting helpers
 [[nodiscard]] std::string format_mac(const MacAddress& mac);
 [[nodiscard]] std::string format_ipv4(const Ipv4Address& ip);
+[[nodiscard]] std::string format_ipv6(const Ipv6Address& ip);
 
 }  // namespace silent_pulse::net

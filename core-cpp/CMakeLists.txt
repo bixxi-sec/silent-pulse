@@ -24,6 +24,7 @@ add_library(silent_pulse_core STATIC
     src/version.cpp
     src/net/packet.cpp
     src/net/pcap_reader.cpp
+    src/net/live_capture.cpp
     src/recon/fingerprint.cpp
     src/recon/tls_ja3.cpp
     src/dna/profiler.cpp
