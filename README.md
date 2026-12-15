@@ -114,7 +114,21 @@ Evaluated across `300` encrypted loopback packets against three independent loca
 | **One-Class SVM (RBF)** | `5.0%` | **`100.0%`** | **`5.3%`** | `1.000` | **`0.477`** |
 | **MLP Autoencoder** | `4.3%` | **`100.0%`** | **`3.0%`** | `1.000` | **`0.490`** |
 
-Full charts, KL-Divergence, KS-Test, and analysis: [lab-python/results/BENCHMARK_REPORT.md](lab-python/results/BENCHMARK_REPORT.md)
+Full charts, KL-Divergence, KS-Test, and analysis: [lab-python/results/BENCHMARK_REPORT.md](lab-python/results/BENCHMARK_REPORT.md) and [lab-python/results/FLOW_BENCHMARK_REPORT.md](lab-python/results/FLOW_BENCHMARK_REPORT.md).
+
+---
+
+## Performance & Stress Benchmarks (Release Build)
+
+| Component | Metric | Measured Result |
+| :--- | :--- | :---: |
+| **C++20 Zero-Copy L2→L4 Parser** (`sp_cpp_bench`) | 74B frame throughput | **`15.72 Mpps` (`9.31 Gbps`)** |
+| **C++20 Parse + OS Fingerprint + DNA Observe** | Full pipeline throughput | **`1.08 Mpps` (`1,084 kpps`)** |
+| **Rust Pure ChaCha20-Poly1305 AEAD** (`sp_bench`) | 1 KB block throughput | **`270.08 MB/s`** |
+| **Rust RFC 9001 Header-Protected Frame** | Seal + Open roundtrip | **`126,374 frames/sec` (`7.9 µs`)** |
+| **Rust Constant-Time X25519** | KeyGen + ECDH | **`596.8 µs/op` (`1,676/sec`)** |
+| **Rust Signal Double Ratchet** | Full DH ratchet turn | **`923.0 µs/turn`** |
+| **Mutation / Fuzz Stress Suite** (C++ + Rust) | 100,000 malformed packets | **`0 crashes / 0 panics`** |
 
 ---
 

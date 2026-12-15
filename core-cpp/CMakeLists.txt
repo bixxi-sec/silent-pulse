@@ -101,3 +101,25 @@ target_link_libraries(sp_pcap_tests
 )
 
 add_test(NAME pcap_reader_tests COMMAND sp_pcap_tests)
+
+add_executable(sp_fuzz_tests
+    tests/test_fuzz_parsers.cpp
+)
+
+target_link_libraries(sp_fuzz_tests
+    PRIVATE
+        silent_pulse_core
+        silent_pulse_warnings
+)
+
+add_test(NAME fuzz_parser_tests COMMAND sp_fuzz_tests)
+
+add_executable(sp_cpp_bench
+    tests/bench_parser.cpp
+)
+
+target_link_libraries(sp_cpp_bench
+    PRIVATE
+        silent_pulse_core
+        silent_pulse_warnings
+)
