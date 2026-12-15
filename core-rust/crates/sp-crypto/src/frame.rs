@@ -40,7 +40,8 @@ pub struct DecodedFrame {
     pub plaintext: Vec<u8>,
 }
 
-/// Encrypts `plaintext` into a Silent-Pulse binary frame using the next ratchet key.
+/// Encrypts `plaintext` into a Silent-Pulse binary frame using the next ratchet key
+/// and applies RFC 9001-style ChaCha20 Header Protection to mask the 12-byte header.
 pub fn seal_frame(
     ratchet: &mut SessionRatchet,
     flags: u8,
@@ -57,14 +58,21 @@ pub fn seal_frame(
 
     let (ciphertext, tag) = aead::seal(&mk.key, &mk.nonce, &header, plaintext);
 
+    // Mask the 12-byte header with a ChaCha20 keystream sampled from the 16-byte Poly1305 tag
+    let mask = aead::chacha20_header_mask(ratchet.hp_key(), &tag);
+    let mut masked_header = [0u8; FRAME_HEADER_LEN];
+    for i in 0..FRAME_HEADER_LEN {
+        masked_header[i] = header[i] ^ mask[i];
+    }
+
     let mut frame = Vec::with_capacity(FRAME_OVERHEAD + ciphertext.len());
-    frame.extend_from_slice(&header);
+    frame.extend_from_slice(&masked_header);
     frame.extend_from_slice(&ciphertext);
     frame.extend_from_slice(&tag);
     Ok(frame)
 }
 
-/// Authenticates and decrypts a Silent-Pulse binary frame with out-of-order support.
+/// Unmasks the protected 12-byte header, authenticates, and decrypts a Silent-Pulse frame.
 /// Only mutates `ratchet` after header, replay-window, and AEAD checks all pass.
 pub fn open_frame(
     ratchet: &mut SessionRatchet,
@@ -74,7 +82,17 @@ pub fn open_frame(
         return Err(FrameError::FrameTooShort);
     }
 
-    let header = &raw_frame[..FRAME_HEADER_LEN];
+    let tag_offset = raw_frame.len() - TAG_LEN;
+    let mut tag = [0u8; TAG_LEN];
+    tag.copy_from_slice(&raw_frame[tag_offset..]);
+
+    // Remove RFC 9001-style ChaCha20 header protection mask
+    let mask = aead::chacha20_header_mask(ratchet.hp_key(), &tag);
+    let mut header = [0u8; FRAME_HEADER_LEN];
+    for i in 0..FRAME_HEADER_LEN {
+        header[i] = raw_frame[i] ^ mask[i];
+    }
+
     let version = header[0];
     if version != FRAME_VERSION {
         return Err(FrameError::UnsupportedVersion(version));
@@ -103,10 +121,7 @@ pub fn open_frame(
         .ok_or(FrameError::CounterOutOfWindow)?;
 
     let ciphertext = &raw_frame[FRAME_HEADER_LEN..FRAME_HEADER_LEN + payload_len];
-    let mut tag = [0u8; TAG_LEN];
-    tag.copy_from_slice(&raw_frame[FRAME_HEADER_LEN + payload_len..]);
-
-    let plaintext = aead::open(&mk.key, &mk.nonce, header, ciphertext, &tag)
+    let plaintext = aead::open(&mk.key, &mk.nonce, &header, ciphertext, &tag)
         .map_err(|_| FrameError::AuthenticationFailed)?;
 
     // Commit ratchet advance and replay bitmap only after valid AEAD tag
@@ -138,6 +153,9 @@ mod tests {
         let frame0 = seal_frame(&mut tx, FLAG_DATA, b"msg-0").unwrap();
         let frame1 = seal_frame(&mut tx, FLAG_CONTROL, b"msg-1").unwrap();
         let frame2 = seal_frame(&mut tx, FLAG_DATA, b"msg-2").unwrap();
+
+        // Header protection: consecutive wire headers must be masked and distinct
+        assert_ne!(&frame0[..FRAME_HEADER_LEN], &frame2[..FRAME_HEADER_LEN]);
 
         // Tampered header must fail and not mutate rx state
         let mut tampered = frame1.clone();

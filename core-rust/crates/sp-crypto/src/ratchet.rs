@@ -117,6 +117,7 @@ fn step_chain_key(chain_key: &[u8; SHA256_LEN]) -> [u8; SHA256_LEN] {
 /// and bounded out-of-order key recovery.
 pub struct SessionRatchet {
     chain_key: [u8; SHA256_LEN],
+    hp_key: [u8; SHA256_LEN],
     counter: u64,
     skipped_keys: BTreeMap<u64, MessageKey>,
     replay_window: ReplayWindow,
@@ -127,13 +128,25 @@ impl SessionRatchet {
         let mut prk = hkdf_extract(salt, shared_secret);
         let mut chain_key = [0u8; SHA256_LEN];
         hkdf_expand(&prk, context, &mut chain_key);
+
+        let mut hp_info = Vec::with_capacity(context.len() + 3);
+        hp_info.extend_from_slice(context);
+        hp_info.extend_from_slice(b"-hp");
+        let mut hp_key = [0u8; SHA256_LEN];
+        hkdf_expand(&prk, &hp_info, &mut hp_key);
+
         zeroize(&mut prk);
         Self {
             chain_key,
+            hp_key,
             counter: 0,
             skipped_keys: BTreeMap::new(),
             replay_window: ReplayWindow::new(),
         }
+    }
+
+    pub fn hp_key(&self) -> &[u8; SHA256_LEN] {
+        &self.hp_key
     }
 
     pub fn counter(&self) -> u64 {
@@ -215,6 +228,7 @@ impl SessionRatchet {
 impl Drop for SessionRatchet {
     fn drop(&mut self) {
         zeroize(&mut self.chain_key);
+        zeroize(&mut self.hp_key);
         self.skipped_keys.clear();
     }
 }

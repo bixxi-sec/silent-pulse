@@ -293,6 +293,21 @@ fn ct_eq_tag(a: &[u8; TAG_LEN], b: &[u8; TAG_LEN]) -> bool {
     diff == 0
 }
 
+/// RFC 9001 Section 5.4.4 ChaCha20 Header Protection mask generator.
+/// Uses the 16-byte `sample` (e.g. Poly1305 tag) as `[counter:4 LE][nonce:12]`
+/// to derive a 12-byte mask for obfuscating cleartext frame headers.
+pub fn chacha20_header_mask(hp_key: &[u8; KEY_LEN], sample: &[u8; TAG_LEN]) -> [u8; 12] {
+    let counter = u32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce.copy_from_slice(&sample[4..16]);
+
+    let mut block = chacha20_block(hp_key, counter, &nonce);
+    let mut mask = [0u8; 12];
+    mask.copy_from_slice(&block[..12]);
+    zeroize(&mut block);
+    mask
+}
+
 /// Encrypts `plaintext` with ChaCha20-Poly1305 AEAD, authenticating `aad`.
 /// Returns `(ciphertext, 16-byte tag)`.
 pub fn seal(
