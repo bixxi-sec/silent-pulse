@@ -1,0 +1,19 @@
+# C++ build artifacts
+core-cpp/build/
+compile_commands.json
+
+# Rust build artifacts
+core-rust/target/
+
+# Python / ML lab artifacts
+lab-python/.venv/
+lab-python/__pycache__/
+*.pyc
+
+# Docker lab runtime logs
+docker-lab/logs/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/

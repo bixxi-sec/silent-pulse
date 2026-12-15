@@ -1,0 +1,11 @@
+# Silent-Pulse Isolated Lab - Custom Suricata IDS Rules
+# Used in Phase 4 to compare static IDS detection against Naive vs Adaptive covert channels.
+
+# Rule 1: Detect naive fixed-size small covert beacons (e.g. constant 60-68 byte UDP beacons)
+alert udp any any -> any 4443 (msg:"SILENT-PULSE LAB Naive Fixed-Size Covert Beacon Suspected"; dsize:60<>68; threshold: type both, track by_src, count 5, seconds 10; sid:9000001; rev:1;)
+
+# Rule 2: Detect unencrypted/plaintext C2 marker strings
+alert udp any any -> any 4443 (msg:"SILENT-PULSE LAB Cleartext Beacon Keyword Detected"; content:"cmd:"; nocase; sid:9000002; rev:1;)
+
+# Rule 3: Detect Silent-Pulse initial handshake magic (demonstrates handshake visibility vs steady-state stealth)
+alert udp any any -> any any (msg:"SILENT-PULSE LAB SPH1 Handshake Header Observed"; content:"SPH1"; depth:4; sid:9000003; rev:1;)

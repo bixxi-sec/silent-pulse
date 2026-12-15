@@ -1,0 +1,9 @@
+[package]
+name = "sp-channel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Adaptive protocol mimicry & covert channel engine for Silent-Pulse"
+
+[dependencies]
+sp-crypto = { path = "../sp-crypto" }

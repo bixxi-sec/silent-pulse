@@ -1,0 +1,8 @@
+[package]
+name = "sp-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency from-scratch cryptography core for Silent-Pulse"
+
+[dependencies]

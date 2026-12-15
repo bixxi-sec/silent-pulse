@@ -1,0 +1,51 @@
+services:
+  # Isolated normal traffic generator simulating realistic internal web/API rhythm
+  normal-traffic:
+    image: python:3.12-slim
+    container_name: sp_normal_traffic
+    networks:
+      - silent_pulse_isolated
+    command: >
+      python3 -c "
+      import socket, time, random;
+      sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM);
+      print('Normal traffic generator started inside isolated lab');
+      while True:
+          sz = random.choice([random.randint(129, 256), random.randint(257, 512), random.randint(513, 800)]);
+          sock.sendto(b'N' * sz, ('target-sink', 4443));
+          time.sleep(random.uniform(0.012, 0.045));
+      "
+
+  # Sink node receiving isolated lab traffic
+  target-sink:
+    image: python:3.12-slim
+    container_name: sp_target_sink
+    networks:
+      - silent_pulse_isolated
+    command: >
+      python3 -c "
+      import socket;
+      s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM);
+      s.bind(('0.0.0.0', 4443));
+      print('Target sink listening on UDP 4443');
+      while True: s.recvfrom(4096);
+      "
+
+  # Open-source Suricata IDS monitoring the isolated lab network
+  suricata:
+    image: jasonish/suricata:latest
+    container_name: sp_suricata_ids
+    network_mode: "service:target-sink"
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_NICE
+    volumes:
+      - ./suricata/local.rules:/etc/suricata/rules/local.rules:ro
+      - ./logs:/var/log/suricata
+    command: ["-i", "eth0", "-S", "/etc/suricata/rules/local.rules", "-v"]
+
+networks:
+  silent_pulse_isolated:
+    driver: bridge
+    internal: true  # Strictly isolated: zero external internet egress
