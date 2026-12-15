@@ -98,6 +98,16 @@ impl FragmentReassembler {
 
         Ok(None)
     }
+
+    /// Returns the list of missing fragment indices for an in-flight `msg_id`
+    /// (used for Selective ACK / ARQ retransmission over lossy UDP networks).
+    pub fn missing_indices(&self, msg_id: u16) -> Option<Vec<u16>> {
+        let entry = self.in_flight.get(&msg_id)?;
+        let missing = (0..entry.total_frags)
+            .filter(|idx| !entry.received.contains_key(idx))
+            .collect();
+        Some(missing)
+    }
 }
 
 #[cfg(test)]
@@ -122,5 +132,34 @@ mod tests {
                 assert_eq!(recovered, original);
             }
         }
+    }
+
+    #[test]
+    fn selective_ack_recovers_from_20_percent_packet_loss() {
+        let original: Vec<u8> = (0..2400).map(|i| ((i * 17) % 251) as u8).collect();
+        let frags = split_fragments(77, &original, 100).unwrap();
+        assert_eq!(frags.len(), 24);
+
+        let mut reassembler = FragmentReassembler::new();
+        // Simulate 20% packet loss (drop every 5th fragment)
+        for (idx, frag) in frags.iter().enumerate() {
+            if idx % 5 == 0 {
+                continue;
+            }
+            assert!(reassembler.insert(frag).unwrap().is_none());
+        }
+
+        // Receiver computes Selective ACK missing list
+        let missing = reassembler.missing_indices(77).unwrap();
+        assert_eq!(missing, vec![0, 5, 10, 15, 20]);
+
+        // Sender retransmits ONLY the missing fragments
+        let mut recovered = None;
+        for idx in missing {
+            recovered = reassembler.insert(&frags[idx as usize]).unwrap();
+        }
+        let (id, data) = recovered.expect("all fragments recovered via SACK");
+        assert_eq!(id, 77);
+        assert_eq!(data, original);
     }
 }
