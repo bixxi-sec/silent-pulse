@@ -11,3 +11,4 @@ Bu workspace üzerinde çalışırken aşağıdaki kurallara kesinlikle uyulmal�
 4. **Adım Adım ve Öğretici İlerleme:** Kullanıcı her aşamayı anlayarak ilerlemek istiyor. Büyük kod yığınlarını bir anda dökmek yerine `PROJECT_PLAN.md` dosyasındaki fazlara göre adım adım, her adımı derleyip test ederek ilerle.
 5. **İzole Lab & Etik Çerçeve:** Tüm testler ve simülasyonlar yalnızca kullanıcının kendi bilgisayarındaki izole laboratuvar ortamında (Docker / loopback) çalışacak şekilde tasarlanmalıdır.
 6. **Dil:** Kullanıcıyla Türkçe iletişim kur; kod, yorum satırları ve teknik terimlerde temiz İngilizce mühendislik standartlarını kullan.
+7. **Otomatik Git Commit & Push:** Projede yapılan her anlamlı değişiklik ve doğrulama (derleme/test) adımının ardından değişiklikleri temiz bir commit mesajıyla `git add`, `git commit` ve `git push` yaparak otomatik olarak GitHub (`origin/main`) deposuna yükle.
