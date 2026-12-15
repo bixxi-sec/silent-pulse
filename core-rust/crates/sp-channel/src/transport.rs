@@ -27,6 +27,49 @@ const SESSION_SALT: &[u8] = b"silent-pulse-v2-lab-salt";
 const CTX_C2S: &[u8] = b"silent-pulse-v2-c2s";
 const CTX_S2C: &[u8] = b"silent-pulse-v2-s2c";
 
+const TLS_APP_DATA_HEADER: [u8; 3] = [0x17, 0x03, 0x03];
+const TLS_RECORD_HEADER_LEN: usize = 5;
+
+/// Outer wire encapsulation format for Silent-Pulse packets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Encapsulation {
+    /// Raw header-protected binary frames over UDP.
+    #[default]
+    Raw,
+    /// Wraps each frame in a 5-byte TLS 1.3 Application Data record header (`17 03 03 <len>`).
+    TlsRecord,
+}
+
+fn wrap_wire(encap: Encapsulation, payload: &[u8]) -> Vec<u8> {
+    match encap {
+        Encapsulation::Raw => payload.to_vec(),
+        Encapsulation::TlsRecord => {
+            let len = payload.len() as u16;
+            let mut out = Vec::with_capacity(TLS_RECORD_HEADER_LEN + payload.len());
+            out.extend_from_slice(&TLS_APP_DATA_HEADER);
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(payload);
+            out
+        }
+    }
+}
+
+fn unwrap_wire(encap: Encapsulation, raw: &[u8]) -> Option<&[u8]> {
+    match encap {
+        Encapsulation::Raw => Some(raw),
+        Encapsulation::TlsRecord => {
+            if raw.len() < TLS_RECORD_HEADER_LEN || raw[..3] != TLS_APP_DATA_HEADER {
+                return None;
+            }
+            let declared = u16::from_be_bytes([raw[3], raw[4]]) as usize;
+            if raw.len() != TLS_RECORD_HEADER_LEN + declared {
+                return None;
+            }
+            Some(&raw[TLS_RECORD_HEADER_LEN..])
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum TransportError {
     Io(io::Error),
@@ -107,16 +150,18 @@ pub struct CovertPeer {
     tx_ratchet: SessionRatchet,
     rx_ratchet: SessionRatchet,
     mimic: AdaptiveMimic,
+    encap: Encapsulation,
     reassembler: FragmentReassembler,
     next_msg_id: u16,
 }
 
 impl CovertPeer {
     /// Initiates a signatureless covert session with `responder_addr` over any UDP interface.
-    pub fn connect(
+    pub fn connect_with_encap(
         bind_addr: &str,
         responder_addr: SocketAddr,
         mimic: AdaptiveMimic,
+        encap: Encapsulation,
         read_timeout: Option<Duration>,
     ) -> Result<Self, TransportError> {
         let socket = UdpSocket::bind(bind_addr)?;
@@ -125,12 +170,14 @@ impl CovertPeer {
         let secret = rng::random_32().map_err(|_| TransportError::HandshakeFailed("rng failed"))?;
         let kp = EphemeralKeyPair::from_secret_bytes(secret);
 
-        let hello = build_handshake_packet(&kp.public_bytes(), &mimic)?;
+        let hello = wrap_wire(encap, &build_handshake_packet(&kp.public_bytes(), &mimic)?);
         socket.send_to(&hello, responder_addr)?;
 
         let mut reply_buf = [0u8; 2048];
         let (n, from) = socket.recv_from(&mut reply_buf)?;
-        let peer_pub = verify_handshake_packet(&reply_buf[..n])?;
+        let unwrapped = unwrap_wire(encap, &reply_buf[..n])
+            .ok_or(TransportError::HandshakeFailed("invalid encapsulation on reply"))?;
+        let peer_pub = verify_handshake_packet(unwrapped)?;
 
         let shared = kp
             .diffie_hellman(&peer_pub)
@@ -142,9 +189,19 @@ impl CovertPeer {
             tx_ratchet: SessionRatchet::from_shared_secret(&shared, SESSION_SALT, CTX_C2S),
             rx_ratchet: SessionRatchet::from_shared_secret(&shared, SESSION_SALT, CTX_S2C),
             mimic,
+            encap,
             reassembler: FragmentReassembler::new(),
             next_msg_id: 1,
         })
+    }
+
+    pub fn connect(
+        bind_addr: &str,
+        responder_addr: SocketAddr,
+        mimic: AdaptiveMimic,
+        read_timeout: Option<Duration>,
+    ) -> Result<Self, TransportError> {
+        Self::connect_with_encap(bind_addr, responder_addr, mimic, Encapsulation::Raw, read_timeout)
     }
 
     /// Initiates a signatureless covert session with `responder_addr` on local loopback.
@@ -156,16 +213,23 @@ impl CovertPeer {
     }
 
     /// Accepts a single incoming signatureless covert session on an already-bound UDP socket.
-    pub fn accept_socket(
+    pub fn accept_socket_with_encap(
         socket: UdpSocket,
         mimic: AdaptiveMimic,
+        encap: Encapsulation,
         read_timeout: Option<Duration>,
     ) -> Result<Self, TransportError> {
         socket.set_read_timeout(read_timeout)?;
 
         let mut hello_buf = [0u8; 2048];
-        let (n, peer_addr) = socket.recv_from(&mut hello_buf)?;
-        let peer_pub = verify_handshake_packet(&hello_buf[..n])?;
+        let (peer_pub, peer_addr) = loop {
+            let (n, addr) = socket.recv_from(&mut hello_buf)?;
+            if let Some(unwrapped) = unwrap_wire(encap, &hello_buf[..n]) {
+                if let Ok(pk) = verify_handshake_packet(unwrapped) {
+                    break (pk, addr);
+                }
+            }
+        };
 
         let secret = rng::random_32().map_err(|_| TransportError::HandshakeFailed("rng failed"))?;
         let kp = EphemeralKeyPair::from_secret_bytes(secret);
@@ -173,7 +237,7 @@ impl CovertPeer {
             .diffie_hellman(&peer_pub)
             .ok_or(TransportError::HandshakeFailed("low-order peer key"))?;
 
-        let reply = build_handshake_packet(&kp.public_bytes(), &mimic)?;
+        let reply = wrap_wire(encap, &build_handshake_packet(&kp.public_bytes(), &mimic)?);
         socket.send_to(&reply, peer_addr)?;
 
         Ok(Self {
@@ -182,9 +246,18 @@ impl CovertPeer {
             tx_ratchet: SessionRatchet::from_shared_secret(&shared, SESSION_SALT, CTX_S2C),
             rx_ratchet: SessionRatchet::from_shared_secret(&shared, SESSION_SALT, CTX_C2S),
             mimic,
+            encap,
             reassembler: FragmentReassembler::new(),
             next_msg_id: 1,
         })
+    }
+
+    pub fn accept_socket(
+        socket: UdpSocket,
+        mimic: AdaptiveMimic,
+        read_timeout: Option<Duration>,
+    ) -> Result<Self, TransportError> {
+        Self::accept_socket_with_encap(socket, mimic, Encapsulation::Raw, read_timeout)
     }
 
     /// Accepts a single incoming signatureless covert session on a bound loopback UDP socket.
@@ -195,12 +268,22 @@ impl CovertPeer {
         Self::accept_socket(socket, mimic, Some(Duration::from_secs(5)))
     }
 
+    /// Consumes the peer and returns the underlying UDP socket so a listener can
+    /// immediately accept a fresh rotated short-lived session on the same port.
+    pub fn into_socket(self) -> UdpSocket {
+        self.socket
+    }
+
     pub fn peer_addr(&self) -> SocketAddr {
         self.peer_addr
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.socket.local_addr()
+    }
+
+    pub fn encapsulation(&self) -> Encapsulation {
+        self.encap
     }
 
     /// Encrypts, shapes to a Network DNA packet size, optionally sleeps for a
@@ -219,12 +302,13 @@ impl CovertPeer {
         }
 
         let frame = shaping::seal_shaped_frame(&mut self.tx_ratchet, plaintext, target_size)?;
-        let entropy = shaping::shannon_entropy(&frame);
-        self.socket.send_to(&frame, self.peer_addr)?;
+        let wire = wrap_wire(self.encap, &frame);
+        let entropy = shaping::shannon_entropy(&wire);
+        self.socket.send_to(&wire, self.peer_addr)?;
 
         Ok(SendMetrics {
             plaintext_len: plaintext.len(),
-            wire_frame_len: frame.len(),
+            wire_frame_len: wire.len(),
             delay_us: delay.as_micros() as u64,
             shannon_entropy: entropy,
         })
@@ -241,12 +325,13 @@ impl CovertPeer {
         }
 
         let frame = shaping::seal_chaff_frame(&mut self.tx_ratchet, target_size)?;
-        let entropy = shaping::shannon_entropy(&frame);
-        self.socket.send_to(&frame, self.peer_addr)?;
+        let wire = wrap_wire(self.encap, &frame);
+        let entropy = shaping::shannon_entropy(&wire);
+        self.socket.send_to(&wire, self.peer_addr)?;
 
         Ok(SendMetrics {
             plaintext_len: 0,
-            wire_frame_len: frame.len(),
+            wire_frame_len: wire.len(),
             delay_us: delay.as_micros() as u64,
             shannon_entropy: entropy,
         })
@@ -280,12 +365,13 @@ impl CovertPeer {
                 &frag,
                 target_size,
             )?;
-            let entropy = shaping::shannon_entropy(&frame);
-            self.socket.send_to(&frame, self.peer_addr)?;
+            let wire = wrap_wire(self.encap, &frame);
+            let entropy = shaping::shannon_entropy(&wire);
+            self.socket.send_to(&wire, self.peer_addr)?;
 
             metrics.push(SendMetrics {
                 plaintext_len: frag.len(),
-                wire_frame_len: frame.len(),
+                wire_frame_len: wire.len(),
                 delay_us: delay.as_micros() as u64,
                 shannon_entropy: entropy,
             });
@@ -304,7 +390,10 @@ impl CovertPeer {
             if from != self.peer_addr {
                 continue;
             }
-            let (flags, plaintext) = match shaping::open_shaped_frame_with_flags(&mut self.rx_ratchet, &buf[..n]) {
+            let Some(unwrapped) = unwrap_wire(self.encap, &buf[..n]) else {
+                continue;
+            };
+            let (flags, plaintext) = match shaping::open_shaped_frame_with_flags(&mut self.rx_ratchet, unwrapped) {
                 Ok(v) => v,
                 Err(_) => {
                     // Ignore duplicate handshake copies, replayed UDP duplicates, or forged packets
@@ -394,6 +483,69 @@ mod tests {
 
         let (reply, _) = client.recv_mimicked().unwrap();
         assert_eq!(reply, b"ack-v2");
+
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn tls_encapsulation_and_ephemeral_flow_rotation() {
+        let server_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server_addr = server_sock.local_addr().unwrap();
+
+        let server_thread = thread::spawn(move || {
+            // Session 1
+            let mut peer1 = CovertPeer::accept_socket_with_encap(
+                server_sock,
+                test_mimic(),
+                Encapsulation::TlsRecord,
+                Some(Duration::from_secs(5)),
+            )
+            .unwrap();
+            let port1 = peer1.peer_addr().port();
+            let (m1, _) = peer1.recv_mimicked().unwrap();
+            assert_eq!(m1, b"flow-1-msg");
+            peer1.send_mimicked(b"ok1", false).unwrap();
+
+            // Rotate: reuse bound socket to accept fresh short-lived Session 2
+            let sock = peer1.into_socket();
+            let mut peer2 = CovertPeer::accept_socket_with_encap(
+                sock,
+                test_mimic(),
+                Encapsulation::TlsRecord,
+                Some(Duration::from_secs(5)),
+            )
+            .unwrap();
+            let port2 = peer2.peer_addr().port();
+            assert_ne!(port1, port2, "rotated session should use a fresh ephemeral port");
+            let (m2, _) = peer2.recv_mimicked().unwrap();
+            assert_eq!(m2, b"flow-2-msg");
+            peer2.send_mimicked(b"ok2", false).unwrap();
+        });
+
+        // Client Flow 1
+        let mut c1 = CovertPeer::connect_with_encap(
+            "127.0.0.1:0",
+            server_addr,
+            test_mimic(),
+            Encapsulation::TlsRecord,
+            Some(Duration::from_secs(5)),
+        )
+        .unwrap();
+        c1.send_mimicked(b"flow-1-msg", false).unwrap();
+        assert_eq!(c1.recv_mimicked().unwrap().0, b"ok1");
+        drop(c1);
+
+        // Client Flow 2 (new ephemeral UDP source port + new X25519 keypair)
+        let mut c2 = CovertPeer::connect_with_encap(
+            "127.0.0.1:0",
+            server_addr,
+            test_mimic(),
+            Encapsulation::TlsRecord,
+            Some(Duration::from_secs(5)),
+        )
+        .unwrap();
+        c2.send_mimicked(b"flow-2-msg", false).unwrap();
+        assert_eq!(c2.recv_mimicked().unwrap().0, b"ok2");
 
         server_thread.join().unwrap();
     }

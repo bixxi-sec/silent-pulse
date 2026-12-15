@@ -20,11 +20,12 @@ use std::time::Duration;
 
 use sp_channel::dna::NetworkDna;
 use sp_channel::mimic::AdaptiveMimic;
-use sp_channel::transport::CovertPeer;
+use sp_channel::transport::{CovertPeer, Encapsulation};
 use sp_crypto::hkdf::sha256;
 
 const PREFIX_TEXT: &[u8] = b"TEXT|";
 const PREFIX_FILE: &[u8] = b"FILE|";
+const PREFIX_ROTATE: &[u8] = b"ROTATE";
 const PREFIX_QUIT: &[u8] = b"QUIT";
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -36,108 +37,132 @@ fn print_usage() {
         "Silent-Pulse Adaptive Channel CLI\n\
          \n\
          Usage:\n\
-           sp-channel --mode listen --bind <ip:port> --dna <dna.json> [--out-dir <dir>]\n\
-           sp-channel --mode send   --target <ip:port> --dna <dna.json> [--msg <text> | --file <path>] [--no-sleep]\n\
+           sp-channel --mode listen --bind <ip:port> --dna <dna.json> [--encap raw|tls] [--out-dir <dir>]\n\
+           sp-channel --mode send   --target <ip:port> --dna <dna.json> [--encap raw|tls] [--rotate-every <N>] [--msg <text> | --file <path>] [--no-sleep]\n\
            sp-channel --mode demo   --dna <dna.json> [--count <N>] [--no-sleep] [--quiet] [--export-telemetry <csv>]"
     );
 }
 
-fn run_listen(bind_addr: &str, dna: NetworkDna, out_dir: &str) {
+fn run_listen(bind_addr: &str, dna: NetworkDna, encap: Encapsulation, out_dir: &str) {
     println!("=== Silent-Pulse Listener ===");
     println!(
-        "Loaded Network DNA v{} (sizes: {:.0}..{:.0}B, mean IAT: {:.1} ms)",
+        "Loaded Network DNA v{} (sizes: {:.0}..{:.0}B, mean IAT: {:.1} ms, encap: {:?})",
         dna.schema_version,
         dna.packet_size_bytes.min,
         dna.packet_size_bytes.max,
-        dna.inter_arrival_us.mean / 1000.0
+        dna.inter_arrival_us.mean / 1000.0,
+        encap
     );
 
-    let sock = UdpSocket::bind(bind_addr).unwrap_or_else(|e| {
+    let mut sock = UdpSocket::bind(bind_addr).unwrap_or_else(|e| {
         eprintln!("Failed to bind UDP socket on '{bind_addr}': {e}");
         std::process::exit(1);
     });
-    println!("[Listening] Waiting for signatureless X25519 handshake on {bind_addr}...");
-
-    let mut peer = CovertPeer::accept_socket(sock, AdaptiveMimic::new(dna), None).unwrap_or_else(|e| {
-        eprintln!("Handshake failed: {e:?}");
-        std::process::exit(1);
-    });
-    println!(
-        "[Connected] Forward-Secrecy session established with {}",
-        peer.peer_addr()
-    );
 
     loop {
-        let (payload, last_wire_len) = match peer.recv_mimicked() {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("[Session] Receive error or closed: {e:?}");
+        println!("[Listening] Waiting for signatureless X25519 handshake on {bind_addr}...");
+        let mut peer = CovertPeer::accept_socket_with_encap(
+            sock,
+            AdaptiveMimic::new(dna.clone()),
+            encap,
+            None,
+        )
+        .unwrap_or_else(|e| {
+            eprintln!("Handshake failed: {e:?}");
+            std::process::exit(1);
+        });
+        println!(
+            "[Connected] Forward-Secrecy session established with {}",
+            peer.peer_addr()
+        );
+
+        let mut rotated = false;
+        loop {
+            let (payload, last_wire_len) = match peer.recv_mimicked() {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[Session] Receive error or closed: {e:?}");
+                    break;
+                }
+            };
+
+            if payload == PREFIX_ROTATE {
+                println!("[Session] Peer initiated ephemeral flow rotation (rekeying on fresh port)...");
+                let _ = peer.send_mimicked(b"ROTATE_OK", false);
+                rotated = true;
                 break;
             }
-        };
 
-        if payload == PREFIX_QUIT {
-            println!("[Session] Peer requested graceful disconnect.");
-            let _ = peer.send_mimicked(b"BYE", false);
-            break;
-        }
-
-        if let Some(rest) = payload.strip_prefix(PREFIX_TEXT) {
-            let text = String::from_utf8_lossy(rest);
-            println!("  [Peer | {last_wire_len:>4}B shaped] {text}");
-            let _ = peer.send_mimicked(b"ACK", false);
-        } else if let Some(rest) = payload.strip_prefix(PREFIX_FILE) {
-            // Format: <filename>|<sha256_hex>|<raw_bytes>
-            let mut parts = rest.splitn(3, |&b| b == b'|');
-            let raw_name = parts.next().unwrap_or(b"received.bin");
-            let expected_hash = parts.next().unwrap_or(b"");
-            let file_bytes = parts.next().unwrap_or(b"");
-
-            let raw_name_str = String::from_utf8_lossy(raw_name);
-            let safe_name = Path::new(raw_name_str.as_ref())
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("received.bin");
-            let actual_hash = to_hex(&sha256(file_bytes));
-            let expected_str = String::from_utf8_lossy(expected_hash);
-
-            let _ = fs::create_dir_all(out_dir);
-            let save_path = Path::new(out_dir).join(safe_name);
-            match fs::write(&save_path, file_bytes) {
-                Ok(_) if actual_hash == expected_str => {
-                    println!(
-                        "  [File Received] Saved '{}' ({} bytes, SHA-256 VERIFIED: {}...)",
-                        save_path.display(),
-                        file_bytes.len(),
-                        &actual_hash[..16]
-                    );
-                    let _ = peer.send_mimicked(b"FILE_OK", false);
-                }
-                Ok(_) => {
-                    eprintln!(
-                        "  [File Warning] Saved '{}' but SHA-256 mismatch!",
-                        save_path.display()
-                    );
-                    let _ = peer.send_mimicked(b"FILE_HASH_ERR", false);
-                }
-                Err(e) => {
-                    eprintln!("  [File Error] Could not save '{}': {e}", save_path.display());
-                    let _ = peer.send_mimicked(b"FILE_IO_ERR", false);
-                }
+            if payload == PREFIX_QUIT {
+                println!("[Session] Peer requested graceful disconnect.");
+                let _ = peer.send_mimicked(b"BYE", false);
+                break;
             }
-        } else {
-            println!(
-                "  [Peer | {last_wire_len:>4}B shaped] {}",
-                String::from_utf8_lossy(&payload)
-            );
-            let _ = peer.send_mimicked(b"ACK", false);
+
+            if let Some(rest) = payload.strip_prefix(PREFIX_TEXT) {
+                let text = String::from_utf8_lossy(rest);
+                println!("  [Peer | {last_wire_len:>4}B shaped] {text}");
+                let _ = peer.send_mimicked(b"ACK", false);
+            } else if let Some(rest) = payload.strip_prefix(PREFIX_FILE) {
+                let mut parts = rest.splitn(3, |&b| b == b'|');
+                let raw_name = parts.next().unwrap_or(b"received.bin");
+                let expected_hash = parts.next().unwrap_or(b"");
+                let file_bytes = parts.next().unwrap_or(b"");
+
+                let raw_name_str = String::from_utf8_lossy(raw_name);
+                let safe_name = Path::new(raw_name_str.as_ref())
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("received.bin");
+                let actual_hash = to_hex(&sha256(file_bytes));
+                let expected_str = String::from_utf8_lossy(expected_hash);
+
+                let _ = fs::create_dir_all(out_dir);
+                let save_path = Path::new(out_dir).join(safe_name);
+                match fs::write(&save_path, file_bytes) {
+                    Ok(_) if actual_hash == expected_str => {
+                        println!(
+                            "  [File Received] Saved '{}' ({} bytes, SHA-256 VERIFIED: {}...)",
+                            save_path.display(),
+                            file_bytes.len(),
+                            &actual_hash[..16]
+                        );
+                        let _ = peer.send_mimicked(b"FILE_OK", false);
+                    }
+                    Ok(_) => {
+                        eprintln!(
+                            "  [File Warning] Saved '{}' but SHA-256 mismatch!",
+                            save_path.display()
+                        );
+                        let _ = peer.send_mimicked(b"FILE_HASH_ERR", false);
+                    }
+                    Err(e) => {
+                        eprintln!("  [File Error] Could not save '{}': {e}", save_path.display());
+                        let _ = peer.send_mimicked(b"FILE_IO_ERR", false);
+                    }
+                }
+            } else {
+                println!(
+                    "  [Peer | {last_wire_len:>4}B shaped] {}",
+                    String::from_utf8_lossy(&payload)
+                );
+                let _ = peer.send_mimicked(b"ACK", false);
+            }
         }
+
+        if rotated {
+            sock = peer.into_socket();
+            continue;
+        }
+        break;
     }
 }
 
 fn run_send(
     target_str: &str,
     dna: NetworkDna,
+    encap: Encapsulation,
+    rotate_every: usize,
     single_msg: Option<String>,
     file_path: Option<String>,
     apply_delay: bool,
@@ -149,24 +174,30 @@ fn run_send(
 
     println!("=== Silent-Pulse Sender ===");
     println!(
-        "Loaded Network DNA v{} (sizes: {:.0}..{:.0}B, mean IAT: {:.1} ms)",
+        "Loaded Network DNA v{} (sizes: {:.0}..{:.0}B, mean IAT: {:.1} ms, encap: {:?})",
         dna.schema_version,
         dna.packet_size_bytes.min,
         dna.packet_size_bytes.max,
-        dna.inter_arrival_us.mean / 1000.0
+        dna.inter_arrival_us.mean / 1000.0,
+        encap
     );
 
-    let mut peer = CovertPeer::connect(
+    let mut peer = CovertPeer::connect_with_encap(
         "0.0.0.0:0",
         target_addr,
-        AdaptiveMimic::new(dna),
+        AdaptiveMimic::new(dna.clone()),
+        encap,
         Some(Duration::from_secs(10)),
     )
     .unwrap_or_else(|e| {
         eprintln!("Failed to establish session with {target_addr}: {e:?}");
         std::process::exit(1);
     });
-    println!("[Connected] Signatureless X25519 + Forward-Secrecy session established with {target_addr}");
+    println!(
+        "[Connected] Signatureless X25519 + Forward-Secrecy session established with {} (local port {})",
+        target_addr,
+        peer.local_addr().map(|a| a.port()).unwrap_or(0)
+    );
 
     // One-shot file transfer mode
     if let Some(path) = file_path {
@@ -233,10 +264,12 @@ fn run_send(
 
     // Interactive live session mode
     println!("Interactive mode ready. Type a message and press Enter.");
-    println!("Commands: '/chaff' (send encrypted cover traffic), '/quit' (disconnect)\n");
+    println!("Commands: '/chaff' (cover traffic), '/rotate' (new ephemeral port + X25519 rekey), '/quit' (disconnect)\n");
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
+    let mut sent_in_flow: usize = 0;
+
     for line in stdin.lock().lines() {
         let line = match line {
             Ok(l) => l,
@@ -251,6 +284,26 @@ fn run_send(
             let _ = peer.recv_mimicked();
             println!("[Disconnected]");
             break;
+        }
+        if trimmed == "/rotate" {
+            let _ = peer.send_mimicked(PREFIX_ROTATE, false);
+            let _ = peer.recv_mimicked();
+            drop(peer);
+            peer = CovertPeer::connect_with_encap(
+                "0.0.0.0:0",
+                target_addr,
+                AdaptiveMimic::new(dna.clone()),
+                encap,
+                Some(Duration::from_secs(10)),
+            )
+            .expect("rotated handshake");
+            sent_in_flow = 0;
+            println!(
+                "  [Rotated] Fresh ephemeral X25519 session established (new local port {})",
+                peer.local_addr().map(|a| a.port()).unwrap_or(0)
+            );
+            let _ = stdout.flush();
+            continue;
         }
         if trimmed == "/chaff" {
             let m = peer.send_chaff(apply_delay).expect("send chaff");
@@ -268,6 +321,7 @@ fn run_send(
 
         let m = peer.send_mimicked(&framed, apply_delay).expect("send text");
         let (ack, _) = peer.recv_mimicked().expect("recv ack");
+        sent_in_flow += 1;
         println!(
             "  [Sent] {}B -> {}B shaped (delay={}us, H={:.2} bits/B) | Peer: {}",
             trimmed.len(),
@@ -276,6 +330,25 @@ fn run_send(
             m.shannon_entropy,
             String::from_utf8_lossy(&ack)
         );
+
+        if rotate_every > 0 && sent_in_flow >= rotate_every {
+            let _ = peer.send_mimicked(PREFIX_ROTATE, false);
+            let _ = peer.recv_mimicked();
+            drop(peer);
+            peer = CovertPeer::connect_with_encap(
+                "0.0.0.0:0",
+                target_addr,
+                AdaptiveMimic::new(dna.clone()),
+                encap,
+                Some(Duration::from_secs(10)),
+            )
+            .expect("auto-rotated handshake");
+            sent_in_flow = 0;
+            println!(
+                "  [Auto-Rotated] New short-lived flow & X25519 keys (local port {})",
+                peer.local_addr().map(|a| a.port()).unwrap_or(0)
+            );
+        }
         let _ = stdout.flush();
     }
 }
@@ -362,6 +435,8 @@ fn main() {
     let mut dna_path: Option<String> = None;
     let mut bind_addr = String::from("0.0.0.0:4443");
     let mut target_addr: Option<String> = None;
+    let mut encap = Encapsulation::Raw;
+    let mut rotate_every: usize = 0;
     let mut out_dir = String::from("received");
     let mut single_msg: Option<String> = None;
     let mut file_path: Option<String> = None;
@@ -387,6 +462,21 @@ fn main() {
             }
             "--target" if i + 1 < args.len() => {
                 target_addr = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--encap" if i + 1 < args.len() => {
+                encap = match args[i + 1].as_str() {
+                    "tls" => Encapsulation::TlsRecord,
+                    "raw" => Encapsulation::Raw,
+                    other => {
+                        eprintln!("Unknown --encap '{other}'. Expected: raw | tls");
+                        std::process::exit(1);
+                    }
+                };
+                i += 2;
+            }
+            "--rotate-every" if i + 1 < args.len() => {
+                rotate_every = args[i + 1].parse().unwrap_or(0);
                 i += 2;
             }
             "--out-dir" if i + 1 < args.len() => {
@@ -441,14 +531,14 @@ fn main() {
     });
 
     match mode.as_str() {
-        "listen" => run_listen(&bind_addr, dna, &out_dir),
+        "listen" => run_listen(&bind_addr, dna, encap, &out_dir),
         "send" => {
             let target = target_addr.unwrap_or_else(|| {
                 eprintln!("Missing --target <ip:port> for send mode.");
                 print_usage();
                 std::process::exit(1);
             });
-            run_send(&target, dna, single_msg, file_path, apply_delay);
+            run_send(&target, dna, encap, rotate_every, single_msg, file_path, apply_delay);
         }
         "demo" => run_demo(dna, count, apply_delay, quiet, telemetry_path),
         other => {
