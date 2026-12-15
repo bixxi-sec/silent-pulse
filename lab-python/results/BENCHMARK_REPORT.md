@@ -3,7 +3,7 @@
 ## 1. Deney Kurulumu
 - **Ağ DNA'sı Kaynağı (C++):** `core-cpp/build/sample_dna.json`
 - **Silent-Pulse Örnek Sayısı (Rust Loopback UDP):** `300` gerçek şifreli paket (İmzasız X25519 + 64-bit Replay Window + Forward Secrecy Ratchet + ChaCha20-Poly1305 + Markov Burst Mimicry)
-- **Ortalama Silent-Pulse Shannon Entropisi:** `6.87` bit/bayt
+- **Ortalama Silent-Pulse Shannon Entropisi:** `6.99` bit/bayt
 - **Yerel Savunma Modelleri:** `IsolationForest`, `OneClassSVM (RBF)`, `MLP Autoencoder` (tümü yalnızca normal ağ trafiğiyle eğitildi) + `Suricata` statik boyut kuralı
 
 ---
@@ -12,10 +12,10 @@
 
 | Savunma Modeli | Normal Trafik (FP %) | Naif Gizli Kanal (%) | Silent-Pulse (%) | ROC-AUC (Naif) | ROC-AUC (Silent-Pulse) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Isolation Forest** | `4.3%` | **`100.0%`** | **`5.0%`** | `0.976` | **`0.506`** |
-| **One-Class SVM (RBF)** | `5.0%` | **`100.0%`** | **`5.3%`** | `1.000` | **`0.477`** |
-| **MLP Autoencoder** | `4.3%` | **`100.0%`** | **`3.0%`** | `1.000` | **`0.490`** |
-| **Suricata Sabit Boyut Kuralı** | `0.7%` | **`95.3%`** | **`1.3%`** | — | — |
+| **Isolation Forest** | `4.7%` | **`100.0%`** | **`7.0%`** | `0.987` | **`0.497`** |
+| **One-Class SVM (RBF)** | `6.3%` | **`100.0%`** | **`8.0%`** | `1.000` | **`0.544`** |
+| **MLP Autoencoder** | `4.7%` | **`100.0%`** | **`5.7%`** | `1.000` | **`0.503`** |
+| **Suricata Sabit Boyut Kuralı** | `2.3%` | **`96.7%`** | **`5.7%`** | — | — |
 
 *(Not: ROC-AUC = `1.000` mükemmel ayrım, `0.500` ise rastgele yazı-tura seviyesinde ayırt edilemezlik anlamına gelir.)*
 
@@ -25,8 +25,8 @@
 
 | Trafik Sınıfı | Paket Boyutu KL | Zamanlama (IAT) KL | KS-Test (Boyut `D` / `p`) | KS-Test (IAT `D` / `p`) |
 | :--- | :---: | :---: | :---: | :---: |
-| **Naif Gizli Kanal (64B / 500ms)** | `14.176` | `18.908` | `0.993 / 2.66e-174` | `1.000 / 1.48e-179` |
-| **Silent-Pulse (Markov Adaptive)** | **`0.284`** | **`0.086`** | `0.090 / 0.176` | `0.087 / 0.210` |
+| **Naif Gizli Kanal (64B / 500ms)** | `13.753` | `19.519` | `0.957 / 2.72e-153` | `1.000 / 1.48e-179` |
+| **Silent-Pulse (Markov Adaptive)** | **`0.069`** | **`0.092`** | `0.057 / 0.722` | `0.100 / 0.100` |
 
 ---
 

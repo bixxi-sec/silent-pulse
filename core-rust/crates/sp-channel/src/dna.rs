@@ -1,6 +1,7 @@
 //! Zero-dependency Network DNA JSON parser bridging `core-cpp` -> `core-rust`.
 
 use std::fs;
+use std::io::{self, Read};
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +28,8 @@ pub struct NetworkDna {
     pub schema_version: String,
     pub packet_size_bytes: DistributionStats,
     pub inter_arrival_us: DistributionStats,
+    pub packet_size_quantiles: Vec<f64>,
+    pub inter_arrival_us_quantiles: Vec<f64>,
     pub packet_size_histogram: Vec<HistogramBin>,
     pub inter_arrival_us_histogram: Vec<HistogramBin>,
 }
@@ -151,8 +154,23 @@ fn parse_histogram(array_block: &str) -> Result<Vec<HistogramBin>, DnaParseError
     Ok(bins)
 }
 
+fn parse_number_array(array_block: &str) -> Result<Vec<f64>, DnaParseError> {
+    let mut vals = Vec::new();
+    for part in array_block.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let v = trimmed
+            .parse::<f64>()
+            .map_err(|_| DnaParseError::InvalidNumber("quantiles"))?;
+        vals.push(v);
+    }
+    Ok(vals)
+}
+
 impl NetworkDna {
-    /// Parses a Network DNA JSON string exported by `core-cpp`.
+    /// Parses a Network DNA JSON string exported by `core-cpp` (v1.0 or v2.0).
     pub fn from_json_str(json: &str) -> Result<Self, DnaParseError> {
         let schema_version = extract_string_field(json, "schema_version")
             .ok_or(DnaParseError::MissingSection("schema_version"))?;
@@ -166,10 +184,21 @@ impl NetworkDna {
         let iat_hist_block = find_block(json, "inter_arrival_us_histogram", '[', ']')
             .ok_or(DnaParseError::MissingSection("inter_arrival_us_histogram"))?;
 
+        let packet_size_quantiles = match find_block(json, "packet_size_quantiles", '[', ']') {
+            Some(b) => parse_number_array(b)?,
+            None => Vec::new(),
+        };
+        let inter_arrival_us_quantiles = match find_block(json, "inter_arrival_us_quantiles", '[', ']') {
+            Some(b) => parse_number_array(b)?,
+            None => Vec::new(),
+        };
+
         Ok(Self {
             schema_version,
             packet_size_bytes: parse_stats(size_block)?,
             inter_arrival_us: parse_stats(iat_block)?,
+            packet_size_quantiles,
+            inter_arrival_us_quantiles,
             packet_size_histogram: parse_histogram(size_hist_block)?,
             inter_arrival_us_histogram: parse_histogram(iat_hist_block)?,
         })
@@ -178,6 +207,15 @@ impl NetworkDna {
     /// Loads and parses a Network DNA JSON file exported by `core-cpp`.
     pub fn from_file(path: &Path) -> Result<Self, DnaParseError> {
         let content = fs::read_to_string(path).map_err(|e| DnaParseError::Io(e.to_string()))?;
+        Self::from_json_str(&content)
+    }
+
+    /// Reads and parses a Network DNA JSON stream directly from `stdin` (zero disk artifacts).
+    pub fn from_stdin() -> Result<Self, DnaParseError> {
+        let mut content = String::new();
+        io::stdin()
+            .read_to_string(&mut content)
+            .map_err(|e| DnaParseError::Io(e.to_string()))?;
         Self::from_json_str(&content)
     }
 }

@@ -33,6 +33,15 @@ TELEMETRY_CSV = ROOT / "lab-python" / "results" / "silent_pulse_telemetry.csv"
 RESULTS_DIR = ROOT / "lab-python" / "results"
 
 
+def sample_from_quantiles(quantiles: list[float], n: int, rng: np.random.Generator) -> np.ndarray:
+    q = np.array(quantiles, dtype=np.float64)
+    u = rng.uniform(0.0, len(q) - 1, size=n)
+    lo_idx = np.floor(u).astype(int)
+    hi_idx = np.minimum(lo_idx + 1, len(q) - 1)
+    frac = u - lo_idx
+    return q[lo_idx] + frac * (q[hi_idx] - q[lo_idx])
+
+
 def sample_from_histogram(
     bins: list[dict], n: int, rng: np.random.Generator, default_open_hi: int
 ) -> np.ndarray:
@@ -93,12 +102,20 @@ def main() -> None:
     n_eval = len(sp_sizes)
     rng = np.random.default_rng(42)
 
-    # 1. Normal traffic baseline (training & held-out evaluation)
-    norm_train_sz = sample_from_histogram(dna["packet_size_histogram"], 1000, rng, 1400)
-    norm_train_iat = sample_from_histogram(dna["inter_arrival_us_histogram"], 1000, rng, 1_500_000)
+    # 1. Normal traffic baseline (training & held-out evaluation; uses 21-point ECDF when available)
+    if len(dna.get("packet_size_quantiles", [])) >= 2:
+        norm_train_sz = sample_from_quantiles(dna["packet_size_quantiles"], 1000, rng)
+        norm_test_sz = sample_from_quantiles(dna["packet_size_quantiles"], n_eval, rng)
+    else:
+        norm_train_sz = sample_from_histogram(dna["packet_size_histogram"], 1000, rng, 1400)
+        norm_test_sz = sample_from_histogram(dna["packet_size_histogram"], n_eval, rng, 1400)
 
-    norm_test_sz = sample_from_histogram(dna["packet_size_histogram"], n_eval, rng, 1400)
-    norm_test_iat = sample_from_histogram(dna["inter_arrival_us_histogram"], n_eval, rng, 1_500_000)
+    if len(dna.get("inter_arrival_us_quantiles", [])) >= 2:
+        norm_train_iat = sample_from_quantiles(dna["inter_arrival_us_quantiles"], 1000, rng)
+        norm_test_iat = sample_from_quantiles(dna["inter_arrival_us_quantiles"], n_eval, rng)
+    else:
+        norm_train_iat = sample_from_histogram(dna["inter_arrival_us_histogram"], 1000, rng, 1_500_000)
+        norm_test_iat = sample_from_histogram(dna["inter_arrival_us_histogram"], n_eval, rng, 1_500_000)
 
     # 2. Naive unshaped covert channel (fixed ~64B beacon every ~500ms)
     naive_sz = rng.normal(loc=64.0, scale=2.0, size=n_eval).clip(58.0, 70.0)

@@ -186,12 +186,28 @@ void test_network_dna_profiler() {
     assert(snap.hosts[1].ip == "192.168.10.21");
     assert(snap.hosts[1].packet_count == 1);
 
+    // Empirical 21-point quantiles & directional DNA checks
+    assert(snap.packet_size_quantiles.size() == 21);
+    assert(snap.inter_arrival_us_quantiles.size() == 21);
+    assert(snap.directional.outbound_size_bytes.count == 3);
+
     // JSON export sanity checks
     const std::string json = profiler.to_json();
-    assert(json.find("\"schema_version\": \"1.0\"") != std::string::npos);
+    assert(json.find("\"schema_version\": \"2.0\"") != std::string::npos);
+    assert(json.find("\"packet_size_quantiles\"") != std::string::npos);
+    assert(json.find("\"directional_dna\"") != std::string::npos);
     assert(json.find("\"total_packets\": 3") != std::string::npos);
     assert(json.find("\"os_family\": \"Linux\"") != std::string::npos);
     assert(json.find("\"api.lab.local\"") != std::string::npos);
+
+    // Rolling window eviction test (capacity = 2 keeps only latest 2 samples)
+    silent_pulse::dna::NetworkDnaProfiler rolling(2);
+    rolling.observe(*p1, 1000ULL);
+    rolling.observe(*p2, 2000ULL);
+    rolling.observe(*p3, 3000ULL);
+    const auto rsnap = rolling.snapshot();
+    assert(rsnap.total_packets == 3);
+    assert(rsnap.packet_size_bytes.count == 2);
 }
 
 }  // namespace

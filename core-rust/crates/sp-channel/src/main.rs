@@ -525,10 +525,17 @@ fn main() {
         }
     };
 
-    let dna = NetworkDna::from_file(Path::new(&dna_path)).unwrap_or_else(|e| {
-        eprintln!("Failed to load Network DNA from '{dna_path}': {e:?}");
-        std::process::exit(1);
-    });
+    let dna = if dna_path == "-" {
+        NetworkDna::from_stdin().unwrap_or_else(|e| {
+            eprintln!("Failed to load Network DNA from stdin: {e:?}");
+            std::process::exit(1);
+        })
+    } else {
+        NetworkDna::from_file(Path::new(&dna_path)).unwrap_or_else(|e| {
+            eprintln!("Failed to load Network DNA from '{dna_path}': {e:?}");
+            std::process::exit(1);
+        })
+    };
 
     match mode.as_str() {
         "listen" => run_listen(&bind_addr, dna, encap, &out_dir),

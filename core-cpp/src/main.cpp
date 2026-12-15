@@ -112,15 +112,26 @@ silent_pulse::dna::NetworkDnaProfiler build_sample_lab_dna() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::cout << silent_pulse::kProjectName << " v" << silent_pulse::kVersion << "\n";
-    std::cout << "Build target : " << silent_pulse::build_info() << "\n";
-    std::cout << "Host endian  : "
-              << (std::endian::native == std::endian::little ? "Little-Endian" : "Big-Endian")
-              << "\n";
+    bool json_only = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--json-only") {
+            json_only = true;
+        }
+    }
+
+    if (!json_only) {
+        std::cout << silent_pulse::kProjectName << " v" << silent_pulse::kVersion << "\n";
+        std::cout << "Build target : " << silent_pulse::build_info() << "\n";
+        std::cout << "Host endian  : "
+                  << (std::endian::native == std::endian::little ? "Little-Endian" : "Big-Endian")
+                  << "\n";
+    }
 
     if (argc > 1 && std::string_view(argv[1]) == "--demo") {
         const auto profiler = build_sample_lab_dna();
-        std::cout << "\n--- Synthetic Lab Network DNA (JSON) ---\n";
+        if (!json_only) {
+            std::cout << "\n--- Synthetic Lab Network DNA (JSON) ---\n";
+        }
         std::cout << profiler.to_json();
     } else if (argc > 2 && std::string_view(argv[1]) == "--export-dna") {
         const std::string out_path = argv[2];
@@ -133,7 +144,12 @@ int main(int argc, char** argv) {
         }
     } else if (argc > 2 && std::string_view(argv[1]) == "--pcap") {
         const std::string pcap_path = argv[2];
-        const std::string out_path = (argc > 4 && std::string_view(argv[3]) == "--out") ? argv[4] : "";
+        std::string out_path;
+        for (int i = 3; i + 1 < argc; ++i) {
+            if (std::string_view(argv[i]) == "--out") {
+                out_path = argv[i + 1];
+            }
+        }
 
         silent_pulse::dna::NetworkDnaProfiler profiler;
         const auto hdr = silent_pulse::net::PcapReader::read_file(
@@ -157,12 +173,14 @@ int main(int argc, char** argv) {
                 std::cerr << "Failed to write Network DNA JSON to: " << out_path << "\n";
                 return 1;
             }
-            std::cout << "Parsed PCAP '" << pcap_path << "' -> exported Network DNA to: " << out_path << "\n";
+            if (!json_only) {
+                std::cout << "Parsed PCAP '" << pcap_path << "' -> exported Network DNA to: " << out_path << "\n";
+            }
         } else {
             std::cout << profiler.to_json();
         }
     } else {
-        std::cout << "Usage: sp_recon [--demo | --export-dna <out.json> | --pcap <file.pcap> [--out <out.json>]]\n";
+        std::cout << "Usage: sp_recon [--demo | --export-dna <out.json> | --pcap <file.pcap> [--out <out.json>]] [--json-only]\n";
     }
     return 0;
 }

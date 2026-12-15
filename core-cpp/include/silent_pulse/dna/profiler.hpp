@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <optional>
 #include <string>
@@ -28,6 +30,11 @@ struct DistributionStats {
     double p99{0.0};
 };
 
+struct DirectionalDna {
+    DistributionStats outbound_size_bytes{};  // Client -> server (dst_port < 1024)
+    DistributionStats inbound_size_bytes{};   // Server -> client (src_port < 1024)
+};
+
 struct HostProfile {
     std::string ip{};
     recon::OsFamily os_family{recon::OsFamily::kUnknown};
@@ -44,23 +51,33 @@ struct NetworkDnaSnapshot {
     std::uint64_t tcp_packets{0};
     std::uint64_t udp_packets{0};
     std::uint64_t other_packets{0};
+    std::size_t window_capacity{0};
 
     DistributionStats packet_size_bytes{};
     DistributionStats inter_arrival_us{};
+    DirectionalDna directional{};
+
+    // 21-point empirical quantile curve (0%, 5%, 10%, ..., 100%) for inverse-CDF sampling
+    std::vector<double> packet_size_quantiles{};
+    std::vector<double> inter_arrival_us_quantiles{};
+
     std::vector<HistogramBin> packet_size_histogram{};
     std::vector<HistogramBin> inter_arrival_us_histogram{};
     std::vector<HostProfile> hosts{};
 };
 
 /// Passive statistical profiler that extracts network traffic characteristics
-/// (packet size distribution, inter-arrival timing, host OS & TLS fingerprints)
-/// and exports them as JSON.
+/// (rolling-window packet size & IAT distributions, 21-point empirical CDF quantiles,
+/// directional breakdown, and host OS/TLS fingerprints) and exports them as JSON.
 class NetworkDnaProfiler {
 public:
+    explicit NetworkDnaProfiler(std::size_t max_window_samples = 4096) noexcept
+        : max_window_samples_(max_window_samples > 0 ? max_window_samples : 4096) {}
+
     /// Observes a parsed packet arriving at `timestamp_us` (monotonic microseconds).
     void observe(const net::ParsedPacket& packet, std::uint64_t timestamp_us);
 
-    /// Computes a full statistical snapshot of the observed traffic so far.
+    /// Computes a full statistical snapshot of the rolling traffic window.
     [[nodiscard]] NetworkDnaSnapshot snapshot() const;
 
     /// Serializes the current Network DNA snapshot to formatted JSON (zero dependencies).
@@ -70,6 +87,9 @@ public:
     [[nodiscard]] bool export_json_file(const std::string& file_path) const;
 
 private:
+    void push_bounded(std::deque<double>& dq, double value) const;
+
+    std::size_t max_window_samples_{4096};
     std::uint64_t total_packets_{0};
     std::uint64_t total_bytes_{0};
     std::uint64_t tcp_packets_{0};
@@ -77,8 +97,10 @@ private:
     std::uint64_t other_packets_{0};
 
     std::optional<std::uint64_t> last_timestamp_us_{};
-    std::vector<double> packet_sizes_{};
-    std::vector<double> inter_arrival_us_{};
+    std::deque<double> packet_sizes_{};
+    std::deque<double> inter_arrival_us_{};
+    std::deque<double> outbound_sizes_{};
+    std::deque<double> inbound_sizes_{};
     std::map<std::string, HostProfile> hosts_{};
 };
 
