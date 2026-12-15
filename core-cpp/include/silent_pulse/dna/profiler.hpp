@@ -44,6 +44,7 @@ struct HostProfile {
     std::vector<std::string> ja3_hashes{};
     std::vector<std::string> observed_snis{};
     std::vector<std::string> observed_dns_queries{};
+    std::vector<std::string> observed_quic_versions{};
 };
 
 struct NetworkDnaSnapshot {

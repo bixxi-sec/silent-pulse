@@ -70,6 +70,14 @@ struct DnsQueryInfo {
     std::uint16_t qtype{0};
 };
 
+struct QuicLongHeaderInfo {
+    std::uint8_t packet_type{0};  // 0=Initial, 1=0-RTT, 2=Handshake, 3=Retry
+    std::uint32_t version{0};
+    std::uint8_t dcid_len{0};
+    std::uint8_t scid_len{0};
+    std::string version_label{};  // e.g. "QUICv1", "QUICv2"
+};
+
 struct TcpHeader {
     std::uint16_t src_port{0};
     std::uint16_t dst_port{0};
@@ -115,6 +123,7 @@ struct ParsedPacket {
 [[nodiscard]] std::optional<TcpHeader> parse_tcp(std::span<const std::byte> data) noexcept;
 [[nodiscard]] std::optional<UdpHeader> parse_udp(std::span<const std::byte> data) noexcept;
 [[nodiscard]] std::optional<DnsQueryInfo> parse_dns_query(std::span<const std::byte> udp_payload);
+[[nodiscard]] std::optional<QuicLongHeaderInfo> parse_quic_long_header(std::span<const std::byte> udp_payload);
 
 // Full L2 -> L3 -> L4 pipeline parser
 [[nodiscard]] std::optional<ParsedPacket> parse_packet(std::span<const std::byte> raw_frame) noexcept;

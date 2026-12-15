@@ -218,6 +218,27 @@ void test_ipv6_udp_dns_query() {
     assert(dns->qtype == 28);
 }
 
+void test_quic_v1_initial_header() {
+    // RFC 9000 QUIC v1 Initial Long Header (first=0xc0, version=0x00000001, DCID=8B, SCID=4B)
+    const auto quic_payload = to_bytes({
+        0xc0,                                            // Long Header, Fixed=1, Type=Initial(0)
+        0x00, 0x00, 0x00, 0x01,                          // QUIC v1
+        0x08,                                            // DCID len = 8
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,  // DCID
+        0x04,                                            // SCID len = 4
+        0xaa, 0xbb, 0xcc, 0xdd,                          // SCID
+        0x00,                                            // Token length = 0
+    });
+
+    const auto q = silent_pulse::net::parse_quic_long_header(quic_payload);
+    assert(q.has_value());
+    assert(q->packet_type == 0);
+    assert(q->version == 0x00000001U);
+    assert(q->dcid_len == 8);
+    assert(q->scid_len == 4);
+    assert(q->version_label == "QUICv1");
+}
+
 }  // namespace
 
 int main() {
@@ -225,6 +246,7 @@ int main() {
     test_vlan_ipv4_udp_payload();
     test_malformed_frames();
     test_ipv6_udp_dns_query();
+    test_quic_v1_initial_header();
     std::cout << "[PASS] packet parser tests passed.\n";
     return 0;
 }

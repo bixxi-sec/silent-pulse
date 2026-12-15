@@ -179,6 +179,50 @@ std::optional<DnsQueryInfo> parse_dns_query(std::span<const std::byte> udp_paylo
     return info;
 }
 
+std::optional<QuicLongHeaderInfo> parse_quic_long_header(std::span<const std::byte> udp_payload) {
+    // RFC 9000 Section 17.2 Long Header: [first:1][version:4][dcid_len:1][dcid][scid_len:1][scid]
+    if (udp_payload.size() < 7) {
+        return std::nullopt;
+    }
+
+    const std::uint8_t first = read_u8(udp_payload, 0);
+    // Header Form bit (0x80) and Fixed bit (0x40) must both be 1
+    if ((first & 0xC0U) != 0xC0U) {
+        return std::nullopt;
+    }
+
+    const std::uint32_t version = read_be32(udp_payload, 1);
+    std::string label;
+    if (version == 0x00000001U) {
+        label = "QUICv1";
+    } else if (version == 0x6b3343cfU) {
+        label = "QUICv2";
+    } else if ((version & 0xFFFFFF00U) == 0xff000000U) {
+        label = "QUIC-draft";
+    } else {
+        return std::nullopt;
+    }
+
+    const std::uint8_t dcid_len = read_u8(udp_payload, 5);
+    if (dcid_len > 20 || static_cast<std::size_t>(6 + dcid_len + 1) > udp_payload.size()) {
+        return std::nullopt;
+    }
+
+    const std::size_t scid_offset = 6 + dcid_len;
+    const std::uint8_t scid_len = read_u8(udp_payload, scid_offset);
+    if (scid_len > 20 || scid_offset + 1 + scid_len > udp_payload.size()) {
+        return std::nullopt;
+    }
+
+    QuicLongHeaderInfo info{};
+    info.packet_type = static_cast<std::uint8_t>((first >> 4U) & 0x03U);
+    info.version = version;
+    info.dcid_len = dcid_len;
+    info.scid_len = scid_len;
+    info.version_label = std::move(label);
+    return info;
+}
+
 std::optional<TcpHeader> parse_tcp(std::span<const std::byte> data) noexcept {
     if (data.size() < kTcpHeaderMinLen) {
         return std::nullopt;

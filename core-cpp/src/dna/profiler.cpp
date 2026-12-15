@@ -267,9 +267,13 @@ void NetworkDnaProfiler::observe(const net::ParsedPacket& packet, std::uint64_t 
                 }
             }
         }
-    } else if (packet.udp.has_value() && packet.udp->dst_port == 53 && !packet.udp->payload.empty()) {
-        if (const auto dns = net::parse_dns_query(packet.udp->payload)) {
-            push_unique(host.observed_dns_queries, dns->qname);
+    } else if (packet.udp.has_value() && !packet.udp->payload.empty()) {
+        if (packet.udp->dst_port == 53) {
+            if (const auto dns = net::parse_dns_query(packet.udp->payload)) {
+                push_unique(host.observed_dns_queries, dns->qname);
+            }
+        } else if (const auto quic = net::parse_quic_long_header(packet.udp->payload)) {
+            push_unique(host.observed_quic_versions, quic->version_label);
         }
     }
 }
@@ -368,6 +372,8 @@ std::string NetworkDnaProfiler::to_json() const {
         write_string_array_json(oss, h.observed_snis);
         oss << ",\n      \"observed_dns_queries\": ";
         write_string_array_json(oss, h.observed_dns_queries);
+        oss << ",\n      \"observed_quic_versions\": ";
+        write_string_array_json(oss, h.observed_quic_versions);
         oss << "\n    }";
         if (i + 1 < snap.hosts.size()) {
             oss << ',';
