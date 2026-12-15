@@ -45,14 +45,30 @@ silent-pulse/
 
 ---
 
-## Quick Start (End-to-End Pipeline)
+## Quick Start (Short Launchers)
 
-Run the full C++ → Rust → Python pipeline in one command on Windows:
+Use the built-in short launchers on **Windows (`.\sp.ps1`)** or **Linux / Kali (`./sp.sh`)**:
+
 ```powershell
-.\run_demo.ps1
+# Windows PowerShell
+.\sp.ps1 build                     # Build C++ & Rust release binaries
+.\sp.ps1 test                      # Run all C++ & Rust tests
+.\sp.ps1 demo                      # Full C++ -> Rust -> Python ML benchmark
+.\sp.ps1 listen                    # Listen on UDP :4443 (TLS encap)
+.\sp.ps1 chat 192.168.1.142        # Interactive encrypted chat with flow rotation
+.\sp.ps1 send 192.168.1.142 README.md  # SHA-256 verified encrypted file transfer
 ```
 
-Or run each component individually:
+```bash
+# Linux / Kali
+./sp.sh update                     # git pull + rebuild C++ & Rust
+./sp.sh live eth0 300              # Live AF_PACKET DNA capture -> pipe straight to listener
+./sp.sh listen                     # Listen on UDP :4443 (TLS encap)
+./sp.sh chat 192.168.1.181         # Interactive encrypted chat
+./sp.sh send 192.168.1.181 README.md
+```
+
+Or run each component manually:
 
 ### 1. Build & Test C++ Core (`core-cpp`)
 ```powershell
