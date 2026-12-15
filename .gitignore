@@ -10,8 +10,13 @@ lab-python/.venv/
 lab-python/__pycache__/
 *.pyc
 
-# Docker lab runtime logs
+# Docker lab & live capture artifacts (never commit real network captures)
 docker-lab/logs/
+suricata_logs/
+received/
+real_dna.json
+*.pcap
+*.pcapng
 
 # OS / IDE
 .DS_Store
